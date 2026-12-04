@@ -16,6 +16,7 @@ import type {
 	PluginUICustomContext,
 	PluginUICustomPresentationMode,
 	PluginUIUpdate,
+	PluginUIWidgetComponent,
 	PluginUIWidgetContext,
 	SessionSdk,
 	SessionSdkEvent,
@@ -2068,6 +2069,72 @@ test("closing a Session-scoped Plugin UI handle publishes null RPC updates", asy
 		expect(
 			pluginUIHost.getContributions(environment.sessionId).widgets
 		).toEqual([]);
+	} finally {
+		await environment.dispose();
+	}
+});
+
+test("closing one same-session Plugin UI handle clears shared values but only its own autocomplete registrations", async () => {
+	const environment = await pluginUiTestEnvironment();
+	try {
+		const host = environment.pluginUIHost;
+		if (host === undefined) {
+			throw new Error("The Plugin UI host fixture was not bound.");
+		}
+		const owner = {
+			pluginId: "plugin_ui_fixture",
+			sessionId: environment.sessionId,
+		};
+		const first = host.create(owner, () => () => undefined, "command");
+		const second = host.create(owner, () => () => undefined, "event");
+		const firstProvider: PluginAutocompleteProviderFactory = (current) =>
+			current;
+		const secondProvider: PluginAutocompleteProviderFactory = (current) =>
+			current;
+		first.ui.setStatus("shared", "set by first handle");
+		first.ui.addAutocompleteProvider(firstProvider);
+		second.ui.setStatus("shared", "set by second handle");
+		second.ui.addAutocompleteProvider(secondProvider);
+		expect(host.getAutocompleteProviders(environment.sessionId)).toEqual([
+			firstProvider,
+			secondProvider,
+		]);
+
+		first.close();
+
+		expect(host.getContributions(environment.sessionId).statuses).toEqual([]);
+		expect(host.getAutocompleteProviders(environment.sessionId)).toEqual([
+			secondProvider,
+		]);
+		second.close();
+		expect(host.getAutocompleteProviders(environment.sessionId)).toEqual([]);
+	} finally {
+		await environment.dispose();
+	}
+});
+
+test("a fresh handle does not publish a stale text-widget reset when reusing a React widget key", async () => {
+	const environment = await pluginUiTestEnvironment();
+	try {
+		const host = environment.pluginUIHost;
+		if (host === undefined) {
+			throw new Error("The Plugin UI host fixture was not bound.");
+		}
+		const owner = {
+			pluginId: "plugin_ui_fixture",
+			sessionId: environment.sessionId,
+		};
+		const first = host.create(owner, () => () => undefined, "command");
+		first.ui.setWidget("same-key", ["text widget"]);
+		first.close();
+
+		const updatesAfterClose = environment.uiUpdates.length;
+		const fresh = host.create(owner, () => () => undefined, "event");
+		const component: PluginUIWidgetComponent = () => null;
+		fresh.ui.setWidget("same-key", component);
+
+		expect(environment.uiUpdates.slice(updatesAfterClose)).toEqual([]);
+		fresh.close();
 	} finally {
 		await environment.dispose();
 	}
