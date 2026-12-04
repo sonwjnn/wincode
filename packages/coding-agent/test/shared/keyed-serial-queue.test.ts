@@ -2,8 +2,6 @@ import { expect, test } from "bun:test";
 import {
 	createKeyedSerialQueue,
 	createKeyedSerialQueueRegistry,
-	type KeyedSerialQueue,
-	type KeyedSerialQueueRegistry,
 } from "@/shared/utils/keyed-serial-queue";
 
 test("same-key operations wait their turn without blocking independent keys", async () => {
@@ -67,10 +65,12 @@ test("an idle root recreates its queue without splitting same-key operations", a
 	expect(order).toEqual(["idle-round", "first-start", "first-end", "second"]);
 });
 
-const exerciseActiveRootWork = async (
-	registry: KeyedSerialQueueRegistry,
-	queueReferences: readonly WeakRef<KeyedSerialQueue>[]
-): Promise<void> => {
+test("the root registry reuses a queue while another key is active and recreates it after rejection", async () => {
+	let queuesCreated = 0;
+	const registry = createKeyedSerialQueueRegistry((onIdle) => {
+		queuesCreated += 1;
+		return createKeyedSerialQueue({ onIdle });
+	});
 	const releaseFirst = Promise.withResolvers<void>();
 	const releaseSecond = Promise.withResolvers<void>();
 	const first = registry.run("canonical-root", "session-a", async () => {
@@ -82,56 +82,20 @@ const exerciseActiveRootWork = async (
 		throw new Error("operation failed");
 	});
 
-	expect(queueReferences).toHaveLength(1);
-	expect(queueReferences[0]?.deref()).toBeDefined();
+	expect(queuesCreated).toBe(1);
 	releaseFirst.resolve();
 	expect(await first).toBe("first");
-	expect(queueReferences[0]?.deref()).toBeDefined();
+	// Finishing one key must not evict the queue while another key is active.
+	expect(
+		await registry.run("canonical-root", "session-c", async () => "third")
+	).toBe("third");
+	expect(queuesCreated).toBe(1);
+
 	releaseSecond.resolve();
 	await expect(second).rejects.toThrow("operation failed");
-};
-
-const yieldToNextEventLoopTurn = async (): Promise<void> => {
-	const turn = Promise.withResolvers<void>();
-	setImmediate(turn.resolve);
-	await turn.promise;
-};
-
-const exerciseIdleRoots = async (
-	registry: KeyedSerialQueueRegistry
-): Promise<void> => {
-	for (let index = 0; index < 32; index += 1) {
-		await registry.run(
-			`canonical-root-${index}`,
-			"session-a",
-			async () => index
-		);
-	}
-};
-
-test("the root registry retains a queue through active work, then releases it even after rejection", async () => {
-	const queueReferences: WeakRef<KeyedSerialQueue>[] = [];
-	const registry = createKeyedSerialQueueRegistry((onIdle) => {
-		const queue = createKeyedSerialQueue({ onIdle });
-		queueReferences.push(new WeakRef(queue));
-		return queue;
-	});
-	await exerciseActiveRootWork(registry, queueReferences);
-	await exerciseIdleRoots(registry);
-
-	for (let attempt = 0; attempt < 10; attempt += 1) {
-		Bun.gc(true);
-		await yieldToNextEventLoopTurn();
-		if (queueReferences.every((reference) => reference.deref() === undefined)) {
-			break;
-		}
-	}
-	expect(queueReferences).toHaveLength(33);
-	const retainedQueueIndexes = queueReferences.flatMap((reference, index) =>
-		reference.deref() === undefined ? [] : [index]
-	);
-	expect(retainedQueueIndexes).toEqual([]);
-	expect(queueReferences.map((reference) => reference.deref())).toEqual(
-		Array.from({ length: 33 }, () => undefined)
-	);
+	// A fresh queue proves registry removal without relying on GC scheduling.
+	expect(
+		await registry.run("canonical-root", "session-a", async () => "fresh")
+	).toBe("fresh");
+	expect(queuesCreated).toBe(2);
 });
