@@ -81,7 +81,6 @@ import { PluginUICustomError } from "../public";
 import type { PluginRuntime } from "../runtime";
 import {
 	createPluginUIContributionStore,
-	createPluginUIUpdateControls,
 	EMPTY_PLUGIN_UI_CHROME,
 	EMPTY_PLUGIN_UI_VIEW,
 	type PluginUIChromeSnapshot,
@@ -114,16 +113,6 @@ type PluginUICustomPresentationState = Readonly<{
 	handle: PluginUICustomPresentationHandle;
 	setBounds: (bounds: PluginUICustomBounds) => void;
 	subscribe: (listener: () => void) => () => void;
-}>;
-
-type PluginEditorContribution = Readonly<{
-	component: PluginEditorComponent;
-	pluginId: string;
-}>;
-
-type PluginAutocompleteRegistration = Readonly<{
-	owner: PluginUIOwnerType;
-	provider: PluginAutocompleteProviderFactory;
 }>;
 
 type PluginUICustomHostRequest = Readonly<{
@@ -1638,89 +1627,10 @@ const createPluginUIHost = ({
 	let hostClosed = false;
 	const shortcutSubscriptions = new Set<() => void>();
 	const terminalInputSubscriptions = new Set<() => void>();
-	const textWidgetKeysByOwner = new Map<
-		string,
-		Map<string | undefined, Set<string>>
-	>();
 	const composers = new Map<
 		string,
 		Readonly<{ composer: PluginComposerHost }>
 	>();
-	const editorContributions = new Map<string, PluginEditorContribution>();
-	const editorListeners = new Map<string, Set<() => void>>();
-	const getTextWidgetKeys = (owner: PluginUIOwnerType): Set<string> => {
-		let sessionKeys = textWidgetKeysByOwner.get(owner.pluginId);
-		if (sessionKeys === undefined) {
-			sessionKeys = new Map();
-			textWidgetKeysByOwner.set(owner.pluginId, sessionKeys);
-		}
-		let widgetKeys = sessionKeys.get(owner.sessionId);
-		if (widgetKeys === undefined) {
-			widgetKeys = new Set();
-			sessionKeys.set(owner.sessionId, widgetKeys);
-		}
-		return widgetKeys;
-	};
-	const clearTextWidgetKeys = (owner: PluginUIOwnerType): void => {
-		const sessionKeys = textWidgetKeysByOwner.get(owner.pluginId);
-		sessionKeys?.delete(owner.sessionId);
-		if (sessionKeys?.size === 0) {
-			textWidgetKeysByOwner.delete(owner.pluginId);
-		}
-	};
-	const autocompleteProviders = new Map<
-		string,
-		PluginAutocompleteRegistration[]
-	>();
-	const autocompleteListeners = new Map<string, Set<() => void>>();
-	const autocompleteProviderSnapshots = new Map<
-		string,
-		readonly PluginAutocompleteProviderFactory[]
-	>();
-	const notifyListeners = (
-		listeners: Map<string, Set<() => void>>,
-		sessionId: string
-	): void => {
-		for (const listener of [...(listeners.get(sessionId) ?? [])]) {
-			listener();
-		}
-	};
-	const releaseEditor = (owner: PluginUIOwnerType): void => {
-		if (owner.sessionId === undefined) {
-			return;
-		}
-		const contribution = editorContributions.get(owner.sessionId);
-		if (contribution?.pluginId !== owner.pluginId) {
-			return;
-		}
-		editorContributions.delete(owner.sessionId);
-		notifyListeners(editorListeners, owner.sessionId);
-	};
-	const removeAutocompleteProvider = (
-		registration: PluginAutocompleteRegistration
-	): void => {
-		const sessionId = registration.owner.sessionId;
-		if (sessionId === undefined) {
-			return;
-		}
-		const registrations = autocompleteProviders.get(sessionId);
-		if (registrations === undefined) {
-			return;
-		}
-		const next = registrations.filter(
-			(candidate) => candidate !== registration
-		);
-		if (next.length === 0) {
-			autocompleteProviders.delete(sessionId);
-		} else {
-			autocompleteProviders.set(sessionId, next);
-		}
-		notifyAutocompleteProviders(sessionId);
-	};
-	const notifyAutocompleteProviders = (sessionId: string): void => {
-		autocompleteProviderSnapshots.delete(sessionId);
-		notifyListeners(autocompleteListeners, sessionId);
-	};
 	return Object.freeze({
 		close() {
 			if (hostClosed) {
@@ -1737,17 +1647,15 @@ const createPluginUIHost = ({
 			const title = contributions.getTitle();
 			contributions.close();
 			if (title !== null) {
-				createPluginUIUpdateControls(title.pluginId, (update) =>
-					onUpdate?.(update)
-				).setTitle(undefined);
+				contributions
+					.createUpdateControls(
+						title.pluginId,
+						(update) => onUpdate?.(update),
+						undefined
+					)
+					.setTitle(undefined);
 			}
 			composers.clear();
-			textWidgetKeysByOwner.clear();
-			editorContributions.clear();
-			autocompleteProviders.clear();
-			autocompleteProviderSnapshots.clear();
-			editorListeners.clear();
-			autocompleteListeners.clear();
 		},
 		registerShortcut(owner, shortcut, handler) {
 			if (hostClosed) {
@@ -1771,20 +1679,8 @@ const createPluginUIHost = ({
 			return unsubscribe;
 		},
 		clearPlugin(pluginId) {
-			textWidgetKeysByOwner.delete(pluginId);
 			for (const update of contributions.clearPlugin(pluginId)) {
 				onUpdate?.(update);
-			}
-			for (const [sessionId, contribution] of editorContributions) {
-				if (contribution.pluginId === pluginId) {
-					editorContributions.delete(sessionId);
-					notifyListeners(editorListeners, sessionId);
-				}
-			}
-			for (const registration of [...autocompleteProviders.values()].flat()) {
-				if (registration.owner.pluginId === pluginId) {
-					removeAutocompleteProvider(registration);
-				}
 			}
 		},
 		getChrome: contributions.getChromeSnapshot,
@@ -1808,54 +1704,10 @@ const createPluginUIHost = ({
 			};
 		},
 		getComposer: (sessionId) => composers.get(sessionId)?.composer,
-		getActiveEditorComponent: (sessionId) =>
-			editorContributions.get(sessionId)?.component,
-		subscribeEditor(sessionId, listener) {
-			let listeners = editorListeners.get(sessionId);
-			if (listeners === undefined) {
-				listeners = new Set();
-				editorListeners.set(sessionId, listeners);
-			}
-			listeners.add(listener);
-			return () => {
-				listeners?.delete(listener);
-				if (
-					listeners?.size === 0 &&
-					editorListeners.get(sessionId) === listeners
-				) {
-					editorListeners.delete(sessionId);
-				}
-			};
-		},
-		getAutocompleteProviders(sessionId) {
-			let snapshot = autocompleteProviderSnapshots.get(sessionId);
-			if (snapshot === undefined) {
-				snapshot = Object.freeze(
-					(autocompleteProviders.get(sessionId) ?? []).map(
-						({ provider }) => provider
-					)
-				);
-				autocompleteProviderSnapshots.set(sessionId, snapshot);
-			}
-			return snapshot;
-		},
-		subscribeAutocompleteProviders(sessionId, listener) {
-			let listeners = autocompleteListeners.get(sessionId);
-			if (listeners === undefined) {
-				listeners = new Set();
-				autocompleteListeners.set(sessionId, listeners);
-			}
-			listeners.add(listener);
-			return () => {
-				listeners?.delete(listener);
-				if (
-					listeners?.size === 0 &&
-					autocompleteListeners.get(sessionId) === listeners
-				) {
-					autocompleteListeners.delete(sessionId);
-				}
-			};
-		},
+		getActiveEditorComponent: contributions.getActiveEditor,
+		subscribeEditor: contributions.subscribeEditor,
+		getAutocompleteProviders: contributions.getAutocompleteProviders,
+		subscribeAutocompleteProviders: contributions.subscribeAutocomplete,
 		getCustomUI: customUI.get,
 		subscribeChrome: contributions.subscribeChrome,
 		subscribeTitle: contributions.subscribeTitle,
@@ -1866,19 +1718,14 @@ const createPluginUIHost = ({
 			const ownerInputSubscriptions = new Set<() => void>();
 			const autocompleteCleanup = new Set<() => void>();
 			let closed = false;
-			const updateControls = createPluginUIUpdateControls(
-				owner.pluginId,
-				(update) => onUpdate?.(update),
-				getTextWidgetKeys(owner)
+			const ownerContributions = contributions.bindOwner(owner, (update) =>
+				onUpdate?.(update)
 			);
 			const getEditorComponent = (): PluginEditorComponent | undefined => {
 				if (closed || hostClosed || owner.sessionId === undefined) {
 					return;
 				}
-				const contribution = editorContributions.get(owner.sessionId);
-				return contribution?.pluginId === owner.pluginId
-					? contribution.component
-					: undefined;
+				return ownerContributions.getEditorComponent();
 			};
 			const setEditorComponent = (
 				component: PluginEditorComponent | undefined
@@ -1886,25 +1733,7 @@ const createPluginUIHost = ({
 				if (closed || hostClosed || owner.sessionId === undefined) {
 					return;
 				}
-				const current = editorContributions.get(owner.sessionId);
-				if (current !== undefined && current.pluginId !== owner.pluginId) {
-					return {
-						code: "plugin_ui_contribution_conflict",
-						ownerPluginId: current.pluginId,
-						success: false,
-						surface: "editor",
-					};
-				}
-				if (component === undefined) {
-					releaseEditor(owner);
-				} else {
-					editorContributions.set(
-						owner.sessionId,
-						Object.freeze({ component, pluginId: owner.pluginId })
-					);
-					notifyListeners(editorListeners, owner.sessionId);
-				}
-				return { success: true };
+				return ownerContributions.setEditor(component);
 			};
 			const addAutocompleteProvider = (
 				provider: PluginAutocompleteProviderFactory,
@@ -1919,16 +1748,8 @@ const createPluginUIHost = ({
 					triggerCharacters === undefined
 						? provider
 						: createTriggeredAutocompleteProvider(provider, triggerCharacters);
-				const registration = Object.freeze({
-					owner,
-					provider: registeredProvider,
-				});
-				const registrations = autocompleteProviders.get(owner.sessionId) ?? [];
-				autocompleteProviders.set(owner.sessionId, [
-					...registrations,
-					registration,
-				]);
-				notifyAutocompleteProviders(owner.sessionId);
+				const registration =
+					ownerContributions.addAutocomplete(registeredProvider);
 				let registered = true;
 				const unregister = (): void => {
 					if (!registered) {
@@ -1936,7 +1757,7 @@ const createPluginUIHost = ({
 					}
 					registered = false;
 					autocompleteCleanup.delete(unregister);
-					removeAutocompleteProvider(registration);
+					ownerContributions.removeAutocomplete(registration);
 				};
 				autocompleteCleanup.add(unregister);
 				return unregister;
@@ -2196,91 +2017,60 @@ const createPluginUIHost = ({
 					if (closed || hostClosed || owner.sessionId === undefined) {
 						return;
 					}
-					contributions.setStatus(owner.sessionId, owner.pluginId, key, value);
-					updateControls.setStatus(key, value);
+					ownerContributions.setStatus(key, value);
 				},
 				setWidget: (key, content, options) => {
 					if (closed || hostClosed || owner.sessionId === undefined) {
 						return;
 					}
 					const placement = options?.placement ?? "aboveEditor";
-					contributions.setWidget(
-						owner.sessionId,
-						owner.pluginId,
-						key,
-						content,
-						placement
-					);
-					updateControls.setWidget(key, content, { placement });
+					ownerContributions.setWidget(key, content, { placement });
 				},
 				setHeader: (component) => {
 					if (closed || hostClosed) {
 						return successfulContribution;
 					}
-					return contributions.setHeader(owner.pluginId, component);
+					return ownerContributions.setHeader(component);
 				},
 				setFooter: (component) => {
 					if (closed || hostClosed) {
 						return successfulContribution;
 					}
-					return contributions.setFooter(owner.pluginId, component);
+					return ownerContributions.setFooter(component);
 				},
 				setTitle: (title) => {
 					if (closed || hostClosed) {
 						return;
 					}
-					if (contributions.setTitle(owner.pluginId, title)) {
-						updateControls.setTitle(title);
-					}
+					ownerContributions.setTitle(title);
 				},
 				setWorkingMessage: (message) => {
 					if (!(closed || hostClosed) && owner.sessionId !== undefined) {
-						contributions.setWorkingMessage(
-							owner.sessionId,
-							owner.pluginId,
-							message
-						);
+						ownerContributions.setWorkingMessage(message);
 					}
 				},
 				setWorkingVisible: (visible) => {
 					if (!(closed || hostClosed) && owner.sessionId !== undefined) {
-						contributions.setWorkingVisible(
-							owner.sessionId,
-							owner.pluginId,
-							visible
-						);
+						ownerContributions.setWorkingVisible(visible);
 					}
 				},
 				setWorkingIndicator: (indicator) => {
 					if (!(closed || hostClosed) && owner.sessionId !== undefined) {
-						contributions.setWorkingIndicator(
-							owner.sessionId,
-							owner.pluginId,
-							indicator
-						);
+						ownerContributions.setWorkingIndicator(indicator);
 					}
 				},
 				setHiddenThinkingLabel: (label) => {
 					if (!(closed || hostClosed) && owner.sessionId !== undefined) {
-						contributions.setHiddenThinkingLabel(
-							owner.sessionId,
-							owner.pluginId,
-							label
-						);
+						ownerContributions.setHiddenThinkingLabel(label);
 					}
 				},
 				getToolsExpanded: () =>
 					owner.sessionId === undefined
 						? false
-						: (contributions.getSnapshot(owner.sessionId).toolsExpanded ??
-							false),
+						: ownerContributions.getToolsExpanded(),
 				setToolsExpanded: (expanded) => {
 					if (!(closed || hostClosed) && owner.sessionId !== undefined) {
-						contributions.setToolsExpanded(
-							owner.sessionId,
-							owner.pluginId,
-							expanded
-						);
+						ownerContributions.setToolsExpanded(expanded);
 					}
 				},
 				onTerminalInput: (handler) => {
@@ -2384,15 +2174,10 @@ const createPluginUIHost = ({
 						unsubscribe();
 					}
 					if (owner.sessionId !== undefined) {
-						clearTextWidgetKeys(owner);
-						for (const update of contributions.clearView(
-							owner.sessionId,
-							owner.pluginId
-						)) {
+						for (const update of ownerContributions.clearView()) {
 							onUpdate?.(update);
 						}
 					}
-					releaseEditor(owner);
 					for (const unregister of [...autocompleteCleanup]) {
 						unregister();
 					}

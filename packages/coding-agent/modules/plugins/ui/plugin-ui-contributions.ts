@@ -1,6 +1,8 @@
 import { omitUndefined } from "@wincode/utils";
 import { compareText } from "@/shared/utils/compare-text";
 import type {
+	PluginAutocompleteProviderFactory,
+	PluginEditorComponent,
 	PluginUI,
 	PluginUIContributionResult,
 	PluginUIFooterComponent,
@@ -22,6 +24,11 @@ export type PluginUIViewContributions = Readonly<{
 	workingIndicator?: PluginUIWorkingIndicator;
 	workingMessage?: string;
 	workingVisible?: boolean;
+}>;
+
+export type PluginUIAutocompleteRegistration = Readonly<{
+	owner: Readonly<{ pluginId: string; sessionId: string }>;
+	provider: PluginAutocompleteProviderFactory;
 }>;
 
 export type PluginUITitleSnapshot = Readonly<{
@@ -70,13 +77,91 @@ const contributionConflict = (
 		surface,
 	});
 
+export type PluginUIContributionBindingOptions = Readonly<{
+	admitUpdate?: (update: PluginUIUpdate) => boolean;
+	allowWidgetComponents?: boolean;
+}>;
+
+type PluginUIUpdateControls = Pick<
+	PluginUI,
+	"setStatus" | "setWidget" | "setTitle"
+> &
+	Readonly<{
+		getWidgetUpdate: (
+			key: string,
+			content: readonly string[] | PluginUIWidgetComponent | undefined,
+			options?: PluginUIWidgetOptions
+		) => Extract<PluginUIUpdate, { type: "widget" }> | undefined;
+	}>;
+
+export type PluginUIContributionOwner = Readonly<{
+	addAutocomplete: (
+		provider: PluginAutocompleteProviderFactory
+	) => PluginUIAutocompleteRegistration;
+	clearView: () => readonly PluginUIUpdate[];
+	getEditorComponent: () => PluginEditorComponent | undefined;
+	getToolsExpanded: () => boolean;
+	removeAutocomplete: (registration: PluginUIAutocompleteRegistration) => void;
+	setEditor: (
+		component: PluginEditorComponent | undefined
+	) => PluginUIContributionResult;
+	setFooter: (
+		component: PluginUIFooterComponent | undefined
+	) => PluginUIContributionResult;
+	setHeader: (
+		component: PluginUIHeaderComponent | undefined
+	) => PluginUIContributionResult;
+	setHiddenThinkingLabel: (label: string | undefined) => void;
+	setStatus: (key: string, value: string | undefined) => void;
+	setTitle: (title: string | undefined) => void;
+	setToolsExpanded: (expanded: boolean) => void;
+	setWidget: (
+		key: string,
+		content: readonly string[] | PluginUIWidgetComponent | undefined,
+		options?: PluginUIWidgetOptions
+	) => void;
+	setWorkingIndicator: (
+		indicator: PluginUIWorkingIndicator | undefined
+	) => void;
+	setWorkingMessage: (message: string | undefined) => void;
+	setWorkingVisible: (visible: boolean) => void;
+}>;
+
 export type PluginUIContributionStore = Readonly<{
+	bindOwner: (
+		owner: Readonly<{ pluginId: string; sessionId?: string }>,
+		publish: PluginUIUpdateSink,
+		options?: PluginUIContributionBindingOptions
+	) => PluginUIContributionOwner;
 	clearPlugin: (pluginId: string) => readonly PluginUIUpdate[];
+	createUpdateControls: (
+		pluginId: string,
+		publish: PluginUIUpdateSink,
+		sessionId?: string
+	) => PluginUIUpdateControls;
+	applyUpdate: (update: PluginUIUpdate) => boolean;
 	clearView: (sessionId: string, pluginId: string) => readonly PluginUIUpdate[];
 	close: () => void;
+	getActiveEditor: (sessionId: string) => PluginEditorComponent | undefined;
+	getEditorPluginId: (sessionId: string) => string | undefined;
+	getAutocompleteProviders: (
+		sessionId: string
+	) => readonly PluginAutocompleteProviderFactory[];
 	getChromeSnapshot: () => PluginUIChromeSnapshot;
 	getSnapshot: (sessionId: string) => PluginUIViewContributions;
 	getTitle: () => PluginUITitleSnapshot;
+	setEditor: (
+		sessionId: string,
+		pluginId: string,
+		component: PluginEditorComponent | undefined
+	) => PluginUIContributionResult;
+	addAutocomplete: (registration: PluginUIAutocompleteRegistration) => void;
+	removeAutocomplete: (registration: PluginUIAutocompleteRegistration) => void;
+	subscribeEditor: (sessionId: string, listener: () => void) => () => void;
+	subscribeAutocomplete: (
+		sessionId: string,
+		listener: () => void
+	) => () => void;
 	setFooter: (
 		pluginId: string,
 		component: PluginUIFooterComponent | undefined
@@ -283,6 +368,21 @@ export const createPluginUIContributionStore =
 		const listeners = new Map<string, Set<() => void>>();
 		const chromeListeners = new Set<() => void>();
 		const titleListeners = new Set<() => void>();
+		const textWidgetKeysByOwner = new Map<
+			string,
+			Map<string | undefined, Set<string>>
+		>();
+		const editors = new Map<
+			string,
+			Readonly<{ component: PluginEditorComponent; pluginId: string }>
+		>();
+		const editorListeners = new Map<string, Set<() => void>>();
+		const autocomplete = new Map<string, PluginUIAutocompleteRegistration[]>();
+		const autocompleteSnapshots = new Map<
+			string,
+			readonly PluginAutocompleteProviderFactory[]
+		>();
+		const autocompleteListeners = new Map<string, Set<() => void>>();
 		let titleSnapshot: PluginUITitleSnapshot = null;
 		let header: PluginUIChromeSnapshot["header"] = null;
 		let footer: PluginUIChromeSnapshot["footer"] = null;
@@ -294,6 +394,14 @@ export const createPluginUIContributionStore =
 					? EMPTY_PLUGIN_UI_CHROME
 					: Object.freeze({ header, footer });
 			for (const listener of [...chromeListeners]) {
+				listener();
+			}
+		};
+		const notifySessionListeners = (
+			listeners: Map<string, Set<() => void>>,
+			sessionId: string
+		): void => {
+			for (const listener of [...(listeners.get(sessionId) ?? [])]) {
 				listener();
 			}
 		};
@@ -460,6 +568,46 @@ export const createPluginUIContributionStore =
 			publishTitle();
 			return true;
 		};
+		const applyStatusUpdate = (
+			update: Extract<PluginUIUpdate, { type: "status" }>
+		): void => {
+			const view = viewFor("rpc");
+			let values = view.statuses.get(update.pluginId);
+			if (update.value === null) {
+				if (values?.delete(update.key) !== true) {
+					return;
+				}
+				removeEmptyOwner(view.statuses, update.pluginId);
+			} else {
+				if (values === undefined) {
+					values = new Map();
+					view.statuses.set(update.pluginId, values);
+				}
+				values.set(update.key, update.value);
+			}
+			removeEmptyView("rpc", view);
+			publish("rpc");
+		};
+		const applyWidgetUpdate = (
+			update: Extract<PluginUIUpdate, { type: "widget" }>
+		): void => {
+			const view = viewFor("rpc");
+			let values = view.widgets.get(update.pluginId);
+			if (update.value === null) {
+				if (values?.delete(update.key) !== true) {
+					return;
+				}
+				removeEmptyOwner(view.widgets, update.pluginId);
+			} else {
+				if (values === undefined) {
+					values = new Map();
+					view.widgets.set(update.pluginId, values);
+				}
+				setWidgetValue(values, update.key, update.value, update.placement);
+			}
+			removeEmptyView("rpc", view);
+			publish("rpc");
+		};
 		const setFooter = (
 			pluginId: string,
 			component: PluginUIFooterComponent | undefined
@@ -490,8 +638,39 @@ export const createPluginUIContributionStore =
 			return CONTRIBUTION_SUCCESS;
 		};
 
-		return Object.freeze({
+		let store: PluginUIContributionStore;
+		store = Object.freeze({
+			bindOwner(owner, publish, options) {
+				return bindPluginUIContributionOwner(store, owner, publish, options);
+			},
+			createUpdateControls(pluginId, publish, sessionId) {
+				let sessions = textWidgetKeysByOwner.get(pluginId);
+				if (sessions === undefined) {
+					sessions = new Map();
+					textWidgetKeysByOwner.set(pluginId, sessions);
+				}
+				let keys = sessions.get(sessionId);
+				if (keys === undefined) {
+					keys = new Set();
+					sessions.set(sessionId, keys);
+				}
+				return createPluginUIUpdateControls(pluginId, publish, keys);
+			},
+			applyUpdate(update) {
+				if (update.type === "title") {
+					return setTitle(update.pluginId, update.value ?? undefined);
+				}
+				if (update.type === "status") {
+					applyStatusUpdate(update);
+				} else {
+					applyWidgetUpdate(update);
+				}
+				return true;
+			},
+			// Keep the plugin-wide reset sequence centralized so protocol reset order stays stable.
+			// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: the reset coordinates all owner-scoped contribution surfaces.
 			clearPlugin(pluginId) {
+				textWidgetKeysByOwner.delete(pluginId);
 				const updates: PluginUIUpdate[] = [];
 				for (const [sessionId, view] of views) {
 					updates.push(...resetUpdatesForPluginView(pluginId, view));
@@ -501,6 +680,26 @@ export const createPluginUIContributionStore =
 					if (statusesChanged || widgetsChanged || controlsChanged) {
 						removeEmptyView(sessionId, view);
 						publish(sessionId);
+					}
+				}
+				for (const [sessionId, editor] of editors) {
+					if (editor.pluginId === pluginId) {
+						editors.delete(sessionId);
+						notifySessionListeners(editorListeners, sessionId);
+					}
+				}
+				for (const [sessionId, registrations] of autocomplete) {
+					const remaining = registrations.filter(
+						(entry) => entry.owner.pluginId !== pluginId
+					);
+					if (remaining.length !== registrations.length) {
+						if (remaining.length === 0) {
+							autocomplete.delete(sessionId);
+						} else {
+							autocomplete.set(sessionId, remaining);
+						}
+						autocompleteSnapshots.delete(sessionId);
+						notifySessionListeners(autocompleteListeners, sessionId);
 					}
 				}
 				let chromeChanged = false;
@@ -523,22 +722,56 @@ export const createPluginUIContributionStore =
 				return Object.freeze(updates);
 			},
 			clearView(sessionId, pluginId) {
+				const ownerSessions = textWidgetKeysByOwner.get(pluginId);
+				ownerSessions?.delete(sessionId);
+				if (ownerSessions?.size === 0) {
+					textWidgetKeysByOwner.delete(pluginId);
+				}
 				const view = views.get(sessionId);
 				if (view === undefined) {
+					if (editors.get(sessionId)?.pluginId === pluginId) {
+						editors.delete(sessionId);
+						notifySessionListeners(editorListeners, sessionId);
+					}
 					return Object.freeze([]);
 				}
 				const updates = resetUpdatesForPluginView(pluginId, view);
 				const statusesChanged = view.statuses.delete(pluginId);
 				const widgetsChanged = view.widgets.delete(pluginId);
 				const controlsChanged = clearOwnedControls(view, pluginId);
-				if (!(statusesChanged || widgetsChanged || controlsChanged)) {
+				const editor = editors.get(sessionId);
+				const editorChanged = editor?.pluginId === pluginId;
+				if (editorChanged) {
+					editors.delete(sessionId);
+				}
+				if (
+					!(
+						statusesChanged ||
+						widgetsChanged ||
+						controlsChanged ||
+						editorChanged
+					)
+				) {
 					return Object.freeze(updates);
 				}
 				removeEmptyView(sessionId, view);
 				publish(sessionId);
+				if (editorChanged) {
+					notifySessionListeners(editorListeners, sessionId);
+				}
 				return Object.freeze(updates);
 			},
 			close() {
+				textWidgetKeysByOwner.clear();
+				editors.clear();
+				autocomplete.clear();
+				autocompleteSnapshots.clear();
+				for (const sessionId of editorListeners.keys()) {
+					notifySessionListeners(editorListeners, sessionId);
+				}
+				for (const sessionId of autocompleteListeners.keys()) {
+					notifySessionListeners(autocompleteListeners, sessionId);
+				}
 				const sessionIds = new Set([...views.keys(), ...snapshots.keys()]);
 				views.clear();
 				snapshots.clear();
@@ -555,12 +788,100 @@ export const createPluginUIContributionStore =
 					publishChrome();
 				}
 			},
+			getActiveEditor: (sessionId) => editors.get(sessionId)?.component,
+			getEditorPluginId: (sessionId) => editors.get(sessionId)?.pluginId,
+			getAutocompleteProviders(sessionId) {
+				let snapshot = autocompleteSnapshots.get(sessionId);
+				if (snapshot === undefined) {
+					snapshot = Object.freeze(
+						(autocomplete.get(sessionId) ?? []).map(({ provider }) => provider)
+					);
+					autocompleteSnapshots.set(sessionId, snapshot);
+				}
+				return snapshot;
+			},
 			getChromeSnapshot: () => chromeSnapshot,
 			getSnapshot: (sessionId) =>
 				snapshots.get(sessionId) ?? EMPTY_PLUGIN_UI_VIEW,
 			getTitle: () => titleSnapshot,
 			setFooter,
 			setHeader,
+			setEditor(sessionId, pluginId, component) {
+				const current = editors.get(sessionId);
+				if (current !== undefined && current.pluginId !== pluginId) {
+					return Object.freeze({
+						code: "plugin_ui_contribution_conflict",
+						ownerPluginId: current.pluginId,
+						success: false,
+						surface: "editor",
+					});
+				}
+				if (component === undefined) {
+					if (current === undefined) {
+						return CONTRIBUTION_SUCCESS;
+					}
+					editors.delete(sessionId);
+				} else {
+					if (current?.component === component) {
+						return CONTRIBUTION_SUCCESS;
+					}
+					editors.set(sessionId, Object.freeze({ component, pluginId }));
+				}
+				notifySessionListeners(editorListeners, sessionId);
+				return CONTRIBUTION_SUCCESS;
+			},
+			addAutocomplete(registration) {
+				const sessionId = registration.owner.sessionId;
+				autocomplete.set(sessionId, [
+					...(autocomplete.get(sessionId) ?? []),
+					registration,
+				]);
+				autocompleteSnapshots.delete(sessionId);
+				notifySessionListeners(autocompleteListeners, sessionId);
+			},
+			removeAutocomplete(registration) {
+				const sessionId = registration.owner.sessionId;
+				const current = autocomplete.get(sessionId);
+				if (current === undefined || !current.includes(registration)) {
+					return;
+				}
+				const next = current.filter((entry) => entry !== registration);
+				if (next.length === 0) {
+					autocomplete.delete(sessionId);
+				} else {
+					autocomplete.set(sessionId, next);
+				}
+				autocompleteSnapshots.delete(sessionId);
+				notifySessionListeners(autocompleteListeners, sessionId);
+			},
+			subscribeEditor(sessionId, listener) {
+				let current = editorListeners.get(sessionId);
+				if (current === undefined) {
+					current = new Set();
+					editorListeners.set(sessionId, current);
+				}
+				current.add(listener);
+				return () => {
+					current?.delete(listener);
+					if (current?.size === 0) {
+						editorListeners.delete(sessionId);
+					}
+				};
+			},
+			subscribeAutocomplete(sessionId, listener) {
+				let current = autocompleteListeners.get(sessionId);
+				if (current === undefined) {
+					current = new Set();
+					autocompleteListeners.set(sessionId, current);
+				}
+				current.add(listener);
+				return () => {
+					current?.delete(listener);
+					if (current?.size === 0) {
+						autocompleteListeners.delete(sessionId);
+					}
+				};
+			},
 			setHiddenThinkingLabel(sessionId, pluginId, label) {
 				setOwnedControl(
 					sessionId,
@@ -688,16 +1009,171 @@ export const createPluginUIContributionStore =
 				};
 			},
 		});
+		return store;
 	};
 
 export type PluginUIUpdateSink = (update: PluginUIUpdate) => void;
+
+const bindPluginUIContributionOwner = (
+	store: PluginUIContributionStore,
+	owner: Readonly<{ pluginId: string; sessionId?: string }>,
+	publish: PluginUIUpdateSink,
+	bindingOptions: PluginUIContributionBindingOptions = {}
+): PluginUIContributionOwner => {
+	const controls = store.createUpdateControls(
+		owner.pluginId,
+		publish,
+		owner.sessionId
+	);
+	return Object.freeze({
+		addAutocomplete(provider) {
+			if (owner.sessionId === undefined) {
+				throw new Error("Autocomplete registration requires a Session owner.");
+			}
+			const registration = Object.freeze({
+				owner: { pluginId: owner.pluginId, sessionId: owner.sessionId },
+				provider,
+			});
+			store.addAutocomplete(registration);
+			return registration;
+		},
+		clearView: () =>
+			owner.sessionId === undefined
+				? Object.freeze([])
+				: store.clearView(owner.sessionId, owner.pluginId),
+		getEditorComponent: () =>
+			owner.sessionId === undefined ||
+			store.getEditorPluginId(owner.sessionId) !== owner.pluginId
+				? undefined
+				: store.getActiveEditor(owner.sessionId),
+		getToolsExpanded: () =>
+			owner.sessionId === undefined
+				? false
+				: (store.getSnapshot(owner.sessionId).toolsExpanded ?? false),
+		removeAutocomplete: (registration) =>
+			store.removeAutocomplete(registration),
+		setEditor: (component) =>
+			owner.sessionId === undefined
+				? CONTRIBUTION_SUCCESS
+				: store.setEditor(owner.sessionId, owner.pluginId, component),
+		setFooter: (component) => store.setFooter(owner.pluginId, component),
+		setHeader: (component) => store.setHeader(owner.pluginId, component),
+		setHiddenThinkingLabel: (label) => {
+			if (owner.sessionId !== undefined) {
+				store.setHiddenThinkingLabel(owner.sessionId, owner.pluginId, label);
+			}
+		},
+		setStatus: (key, value) => {
+			if (owner.sessionId === undefined) {
+				return;
+			}
+			const update: PluginUIUpdate = {
+				type: "status",
+				pluginId: owner.pluginId,
+				key,
+				value: value ?? null,
+			};
+			if (bindingOptions.admitUpdate?.(update) === false) {
+				return;
+			}
+			store.setStatus(owner.sessionId, owner.pluginId, key, value);
+			controls.setStatus(key, value);
+		},
+		setTitle: (title) => {
+			const update: PluginUIUpdate = {
+				type: "title",
+				pluginId: owner.pluginId,
+				value: title ?? null,
+			};
+			if (bindingOptions.admitUpdate?.(update) === false) {
+				return;
+			}
+			if (store.setTitle(owner.pluginId, title)) {
+				controls.setTitle(title);
+			}
+		},
+		setToolsExpanded: (expanded) => {
+			if (owner.sessionId !== undefined) {
+				store.setToolsExpanded(owner.sessionId, owner.pluginId, expanded);
+			}
+		},
+		setWidget: (key, content, options) => {
+			if (owner.sessionId === undefined) {
+				return;
+			}
+			const placement = options?.placement ?? "aboveEditor";
+			const projectedUpdate = controls.getWidgetUpdate(key, content, options);
+			if (
+				projectedUpdate !== undefined &&
+				bindingOptions.admitUpdate?.(projectedUpdate) === false
+			) {
+				return;
+			}
+			if (
+				projectedUpdate === undefined &&
+				bindingOptions.allowWidgetComponents === false
+			) {
+				return;
+			}
+			const storedContent =
+				content !== undefined &&
+				typeof content === "function" &&
+				bindingOptions.allowWidgetComponents === false
+					? undefined
+					: content;
+			store.setWidget(
+				owner.sessionId,
+				owner.pluginId,
+				key,
+				storedContent,
+				placement
+			);
+			controls.setWidget(key, content, { placement });
+		},
+		setWorkingIndicator: (indicator) => {
+			if (owner.sessionId !== undefined) {
+				store.setWorkingIndicator(owner.sessionId, owner.pluginId, indicator);
+			}
+		},
+		setWorkingMessage: (message) => {
+			if (owner.sessionId !== undefined) {
+				store.setWorkingMessage(owner.sessionId, owner.pluginId, message);
+			}
+		},
+		setWorkingVisible: (visible) => {
+			if (owner.sessionId !== undefined) {
+				store.setWorkingVisible(owner.sessionId, owner.pluginId, visible);
+			}
+		},
+	});
+};
 
 export const createPluginUIUpdateControls = (
 	pluginId: string,
 	publish: PluginUIUpdateSink,
 	textWidgetKeys: Set<string> = new Set()
-): Pick<PluginUI, "setStatus" | "setWidget" | "setTitle"> =>
-	Object.freeze({
+): PluginUIUpdateControls => {
+	const getWidgetUpdate: PluginUIUpdateControls["getWidgetUpdate"] = (
+		key,
+		content,
+		options
+	) => {
+		if (
+			content !== undefined &&
+			!Array.isArray(content) &&
+			!textWidgetKeys.has(key)
+		) {
+			return;
+		}
+		return Object.freeze({
+			type: "widget",
+			pluginId,
+			key,
+			value: Array.isArray(content) ? Object.freeze([...content]) : null,
+			placement: options?.placement ?? "aboveEditor",
+		});
+	};
+	return Object.freeze({
 		setStatus(key, value) {
 			publish(
 				Object.freeze({
@@ -708,25 +1184,21 @@ export const createPluginUIUpdateControls = (
 				})
 			);
 		},
+		getWidgetUpdate,
 		setWidget(key, content, options?: PluginUIWidgetOptions) {
+			const update = getWidgetUpdate(key, content, options);
+			if (update === undefined) {
+				return;
+			}
 			if (Array.isArray(content)) {
 				textWidgetKeys.add(key);
-			} else if (content !== undefined && !textWidgetKeys.delete(key)) {
-				return;
-			} else if (content === undefined) {
+			} else {
 				textWidgetKeys.delete(key);
 			}
-			publish(
-				Object.freeze({
-					type: "widget",
-					pluginId,
-					key,
-					value: Array.isArray(content) ? Object.freeze([...content]) : null,
-					placement: options?.placement ?? "aboveEditor",
-				})
-			);
+			publish(update);
 		},
 		setTitle(value) {
 			publish(Object.freeze({ type: "title", pluginId, value: value ?? null }));
 		},
 	});
+};

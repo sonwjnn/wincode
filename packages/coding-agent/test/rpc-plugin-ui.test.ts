@@ -447,6 +447,79 @@ test("RPC widgets retain text updates and never serialize React contributions", 
 	host.close();
 });
 
+test("a closed RPC handle cannot take title ownership from later cleanup", () => {
+	const updates: PluginUIUpdate[] = [];
+	const host = createRpcPluginUIHost({
+		request: async () => null,
+		notify: () => undefined,
+		update: (update) => updates.push(update),
+	});
+	const handle = host.create(
+		{ pluginId: "rpc_closed_title_test" },
+		() => () => undefined,
+		"command"
+	);
+	handle.ui.setTitle("visible title");
+	handle.close();
+	handle.ui.setTitle("stale title");
+
+	host.clearPlugin?.("rpc_closed_title_test");
+
+	expect(updates).toEqual([
+		{
+			pluginId: "rpc_closed_title_test",
+			type: "title",
+			value: "visible title",
+		},
+		{ pluginId: "rpc_closed_title_test", type: "title", value: null },
+	]);
+	host.close();
+});
+
+test("an invalid RPC widget update cannot corrupt cleanup of its prior valid value", () => {
+	const updates: PluginUIUpdate[] = [];
+	const host = createRpcPluginUIHost({
+		request: async () => null,
+		notify: () => undefined,
+		update: (update) => updates.push(update),
+	});
+	const pluginId = "rpc_invalid_widget_test";
+	const handle = host.create({ pluginId }, () => () => undefined, "command");
+	handle.ui.setWidget("progress", ["valid value"], {
+		placement: "belowEditor",
+	});
+	host.update?.({
+		key: "progress",
+		placement: "invalid" as "aboveEditor",
+		pluginId,
+		type: "widget",
+		value: ["external invalid value"],
+	});
+	handle.ui.setWidget("progress", ["invalid value"], {
+		placement: "invalid" as "aboveEditor",
+	});
+
+	host.clearPlugin?.(pluginId);
+
+	expect(updates).toEqual([
+		{
+			key: "progress",
+			placement: "belowEditor",
+			pluginId,
+			type: "widget",
+			value: ["valid value"],
+		},
+		{
+			key: "progress",
+			placement: "belowEditor",
+			pluginId,
+			type: "widget",
+			value: null,
+		},
+	]);
+	host.close();
+});
+
 test("RPC Plugin cleanup preserves another Plugin's host-wide title", () => {
 	const updates: PluginUIUpdate[] = [];
 	const host = createRpcPluginUIHost({

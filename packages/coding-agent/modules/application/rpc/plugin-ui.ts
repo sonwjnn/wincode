@@ -5,7 +5,7 @@ import type {
 	PluginUIDialogOptions,
 	PluginUIPromptKind,
 } from "@/modules/plugins/public";
-import { createPluginUIUpdateControls } from "@/modules/plugins/ui/plugin-ui-contributions";
+import { createPluginUIContributionStore } from "@/modules/plugins/ui/plugin-ui-contributions";
 import { unsupportedPluginUI } from "@/modules/plugins/ui/plugin-ui-default";
 import type {
 	PluginUIHandle,
@@ -63,16 +63,6 @@ export type RpcPluginUINotification = Readonly<{
 }>;
 
 export type RpcPluginUIUpdate = PluginUIUpdate;
-
-type RpcPluginUIWidgetPlacement = Extract<
-	PluginUIUpdate,
-	{ type: "widget" }
->["placement"];
-
-type RpcPluginUIContributionState = {
-	statusKeys: Set<string>;
-	widgetPlacements: Map<string, RpcPluginUIWidgetPlacement>;
-};
 
 export type RpcPluginUIRequestTransport = Readonly<{
 	request: (
@@ -296,88 +286,30 @@ export const createRpcPluginUIHost = (
 ): PluginUIHostBinding => {
 	let closed = false;
 	const handles = new Set<PluginUIHandle>();
-	const contributions = new Map<string, RpcPluginUIContributionState>();
-	const textWidgetKeysByPlugin = new Map<string, Set<string>>();
-	let titleOwner: string | undefined;
+	const contributionStore = createPluginUIContributionStore();
+	const contributionOwners = new Set<string>();
 	const sendUpdate = (update: PluginUIUpdate): void => {
 		if (closed || !isRpcPluginUIUpdate(update)) {
 			return;
 		}
 		transport.update(update);
 	};
-	const trackTitleUpdate = (
-		update: Extract<PluginUIUpdate, { type: "title" }>
-	): boolean => {
-		if (update.value === null && titleOwner !== update.pluginId) {
-			return false;
-		}
-		titleOwner = update.value === null ? undefined : update.pluginId;
-		return true;
-	};
-	const trackKeyedUpdate = (
-		update: Extract<PluginUIUpdate, { type: "status" | "widget" }>
-	): void => {
-		let state = contributions.get(update.pluginId);
-		if (state === undefined) {
-			if (update.value === null) {
-				return;
-			}
-			state = { statusKeys: new Set(), widgetPlacements: new Map() };
-			contributions.set(update.pluginId, state);
-		}
-		if (update.type === "status") {
-			if (update.value === null) {
-				state.statusKeys.delete(update.key);
-			} else {
-				state.statusKeys.add(update.key);
-			}
-		} else if (update.value === null) {
-			state.widgetPlacements.delete(update.key);
-		} else {
-			state.widgetPlacements.set(update.key, update.placement);
-		}
-		if (state.statusKeys.size === 0 && state.widgetPlacements.size === 0) {
-			contributions.delete(update.pluginId);
-		}
-	};
-	const trackUpdate = (update: PluginUIUpdate): boolean => {
-		if (update.type === "title") {
-			return trackTitleUpdate(update);
-		}
-		trackKeyedUpdate(update);
-		return true;
-	};
 	const publishUpdate = (update: PluginUIUpdate): void => {
-		if (closed || !isRpcPluginUIUpdate(update) || !trackUpdate(update)) {
+		if (closed || !isRpcPluginUIUpdate(update)) {
 			return;
 		}
+		if (!contributionStore.applyUpdate(update)) {
+			return;
+		}
+		contributionOwners.add(update.pluginId);
 		transport.update(update);
 	};
 	const clearPluginContributions = (pluginId: string): void => {
-		textWidgetKeysByPlugin.delete(pluginId);
-		const state = contributions.get(pluginId);
-		const ownsTitle = titleOwner === pluginId;
-		if (state === undefined && !ownsTitle) {
+		if (!contributionOwners.delete(pluginId)) {
 			return;
 		}
-		if (state !== undefined) {
-			contributions.delete(pluginId);
-			for (const key of state.statusKeys) {
-				sendUpdate({ key, pluginId, type: "status", value: null });
-			}
-			for (const [key, placement] of state.widgetPlacements) {
-				sendUpdate({
-					key,
-					placement,
-					pluginId,
-					type: "widget",
-					value: null,
-				});
-			}
-		}
-		if (ownsTitle) {
-			titleOwner = undefined;
-			sendUpdate({ pluginId, type: "title", value: null });
+		for (const update of contributionStore.clearPlugin(pluginId)) {
+			sendUpdate(update);
 		}
 	};
 	return Object.freeze({
@@ -388,36 +320,37 @@ export const createRpcPluginUIHost = (
 			if (closed) {
 				return;
 			}
-			const pluginIds = new Set(contributions.keys());
-			if (titleOwner !== undefined) {
-				pluginIds.add(titleOwner);
-			}
-			for (const pluginId of pluginIds) {
+			for (const pluginId of [...contributionOwners]) {
 				clearPluginContributions(pluginId);
 			}
 			closed = true;
 			for (const handle of [...handles]) {
 				handle.close();
 			}
-			textWidgetKeysByPlugin.clear();
+			contributionStore.close();
 		},
 		create(owner, beginPrompt, _invocation) {
 			const controller = new AbortController();
 			let handleClosed = false;
-			let textWidgetKeys = textWidgetKeysByPlugin.get(owner.pluginId);
-			if (textWidgetKeys === undefined) {
-				textWidgetKeys = new Set();
-				textWidgetKeysByPlugin.set(owner.pluginId, textWidgetKeys);
-			}
-			const updateControls = createPluginUIUpdateControls(
-				owner.pluginId,
+			const ownerContributions = contributionStore.bindOwner(
+				{ pluginId: owner.pluginId, sessionId: "rpc" },
 				(update) => {
 					if (!handleClosed) {
-						publishUpdate(update);
+						contributionOwners.add(owner.pluginId);
+						sendUpdate(update);
 					}
 				},
-				textWidgetKeys
+				{
+					admitUpdate: (update) =>
+						!(closed || handleClosed) && isRpcPluginUIUpdate(update),
+					allowWidgetComponents: false,
+				}
 			);
+			const updateControls = {
+				setStatus: ownerContributions.setStatus,
+				setWidget: ownerContributions.setWidget,
+				setTitle: ownerContributions.setTitle,
+			};
 			const request = <Value extends string | boolean | undefined>(
 				kind: Exclude<PluginUIPromptKind, "custom">,
 				title: string,
