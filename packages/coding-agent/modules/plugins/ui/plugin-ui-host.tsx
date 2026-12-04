@@ -94,6 +94,11 @@ import type {
 	PluginUIOwner as PluginUIOwnerType,
 } from "./plugin-ui-host-contract";
 import {
+	createPluginUIRequestScope,
+	type PluginUIRequest,
+	type PluginUIRequestScope,
+} from "./plugin-ui-request-scope";
+import {
 	schedulePluginUITimeout,
 	schedulePluginUITitleCountdown,
 } from "./plugin-ui-timeout";
@@ -1419,61 +1424,6 @@ const schedulePluginUIDialogTimers = (
 	};
 };
 
-type PluginUIDialogSettlement<Value> = Readonly<{
-	cancel: () => void;
-	finish: (value: Value, closeDialog?: boolean) => void;
-	isSettled: () => boolean;
-	onAbort: () => void;
-	onDismiss: () => void;
-	setCancelTimers: (cancel: () => void) => void;
-	setEndPrompt: (end: () => void) => void;
-}>;
-
-const createPluginUIDialogSettlement = <Value,>(
-	defaultValue: Value,
-	activeRequests: Set<() => void>,
-	dialog: DialogContextValue,
-	layerId: string,
-	signal: AbortSignal | undefined,
-	resolve: (value: Value) => void
-): PluginUIDialogSettlement<Value> => {
-	let settled = false;
-	let endPrompt = (): void => undefined;
-	let cancelTimers = (): void => undefined;
-	let cancel = (): void => undefined;
-	const finish = (value: Value, closeDialog = true): void => {
-		if (settled) {
-			return;
-		}
-		settled = true;
-		cancelTimers();
-		signal?.removeEventListener("abort", onAbort);
-		activeRequests.delete(cancel);
-		endPrompt();
-		if (closeDialog) {
-			dialog.close(layerId);
-		}
-		resolve(value);
-	};
-	cancel = () => finish(defaultValue);
-	const onAbort = (): void => cancel();
-	const onDismiss = (): void => finish(defaultValue, false);
-	activeRequests.add(cancel);
-	return Object.freeze({
-		cancel,
-		finish,
-		isSettled: () => settled,
-		onAbort,
-		onDismiss,
-		setCancelTimers: (nextCancel) => {
-			cancelTimers = nextCancel;
-		},
-		setEndPrompt: (end) => {
-			endPrompt = end;
-		},
-	});
-};
-
 const updatePluginUIDialogCountdownTitle = (
 	dialog: DialogContextValue,
 	layerId: string,
@@ -1489,8 +1439,7 @@ const updatePluginUIDialogCountdownTitle = (
 };
 
 type PluginUIDialogRequestParameters<Value> = Readonly<{
-	activeRequests: Set<() => void>;
-	beginPrompt: (kind: PluginUIPromptKind, title: string) => () => void;
+	requests: PluginUIRequestScope;
 	createContent: (resolve: (value: Value) => void) => ReactNode;
 	defaultValue: Value;
 	dialogTitle: string;
@@ -1505,8 +1454,7 @@ const openPluginUIDialogRequest = <Value,>(
 	parameters: PluginUIDialogRequestParameters<Value>
 ): Promise<Value> => {
 	const {
-		activeRequests,
-		beginPrompt,
+		requests,
 		createContent,
 		defaultValue,
 		dialogTitle,
@@ -1518,27 +1466,37 @@ const openPluginUIDialogRequest = <Value,>(
 	} = parameters;
 	const signal = options?.signal;
 	const timeout = options?.timeout;
-	const result = Promise.withResolvers<Value>();
 	const dialog = getDialog();
 	const layerId = `plugin-ui-${pluginId}-${crypto.randomUUID()}`;
 	const displayedSeconds = {
 		value: timeout === undefined ? undefined : Math.ceil(timeout / 1000),
 	};
-	const settlement = createPluginUIDialogSettlement(
+	let cancelTimers = (): void => undefined;
+	const cancel = (): void => settlement.settle({ kind: "cancel" });
+	const onAbort = (): void => cancel();
+	const onDismiss = (): void => settlement.settle({ kind: "dismiss" });
+	const finish = (value: Value): void =>
+		settlement.settle({ kind: "resolve", value });
+	const settlement = requests.open({
+		kind,
+		title: promptTitle,
 		defaultValue,
-		activeRequests,
-		dialog,
-		layerId,
-		signal,
-		result.resolve
-	);
-	const { cancel, finish, onAbort, onDismiss } = settlement;
+		cleanup: (outcome) => {
+			cancelTimers();
+			signal?.removeEventListener("abort", onAbort);
+			if (outcome.kind !== "dismiss") {
+				dialog.close(layerId);
+			}
+		},
+	});
+	if (!settlement.isPending()) {
+		return settlement.promise;
+	}
 	signal?.addEventListener("abort", onAbort, { once: true });
 	if (signal?.aborted) {
 		cancel();
-		return result.promise;
+		return settlement.promise;
 	}
-	settlement.setEndPrompt(beginPrompt(kind, promptTitle));
 	try {
 		dialog.open({
 			children: createElement(
@@ -1553,27 +1511,25 @@ const openPluginUIDialogRequest = <Value,>(
 			title: getPluginUIDialogTitle(dialogTitle, displayedSeconds.value),
 		});
 	} catch (error) {
-		finish(defaultValue, false);
-		return Promise.reject(error);
+		settlement.settle({ kind: "reject", error });
+		return settlement.promise;
 	}
 	const timeoutDeadline =
 		timeout === undefined ? undefined : performance.now() + timeout;
-	settlement.setCancelTimers(
-		schedulePluginUIDialogTimers(
-			timeoutDeadline,
-			cancel,
-			(nextSeconds) =>
-				updatePluginUIDialogCountdownTitle(
-					dialog,
-					layerId,
-					dialogTitle,
-					displayedSeconds,
-					nextSeconds
-				),
-			() => !settlement.isSettled()
-		)
+	cancelTimers = schedulePluginUIDialogTimers(
+		timeoutDeadline,
+		cancel,
+		(nextSeconds) =>
+			updatePluginUIDialogCountdownTitle(
+				dialog,
+				layerId,
+				dialogTitle,
+				displayedSeconds,
+				nextSeconds
+			),
+		settlement.isPending
 	);
-	return result.promise;
+	return settlement.promise;
 };
 
 const isValidTheme = (candidate: unknown): candidate is Theme => {
@@ -1714,7 +1670,7 @@ const createPluginUIHost = ({
 		subscribeContributions: contributions.subscribe,
 		subscribeCustomUI: customUI.subscribe,
 		create(owner, beginPrompt, invocation) {
-			const activeRequests = new Set<() => void>();
+			const requests = createPluginUIRequestScope(beginPrompt);
 			const ownerInputSubscriptions = new Set<() => void>();
 			const autocompleteCleanup = new Set<() => void>();
 			let closed = false;
@@ -1785,8 +1741,7 @@ const createPluginUIHost = ({
 				}
 
 				return openPluginUIDialogRequest({
-					activeRequests,
-					beginPrompt,
+					requests,
 					createContent,
 					defaultValue,
 					dialogTitle,
@@ -1821,7 +1776,7 @@ const createPluginUIHost = ({
 					);
 				}
 
-				const result = Promise.withResolvers<Value | undefined>();
+				let lifetime: PluginUIRequest<Value | undefined> | undefined;
 				const controller = new AbortController();
 				const requestId = `plugin-custom-${crypto.randomUUID()}`;
 				const invitationLayerId = `${requestId}-invitation`;
@@ -1829,10 +1784,8 @@ const createPluginUIHost = ({
 				const presentationMode = validatedOptions.presentation ?? "editor";
 				const presentationHandle = createPluginUICustomPresentationState();
 				let accepted = invocation === "command";
-				let settled = false;
 				let invitationOpen = false;
 				let invitationDialog: DialogContextValue | undefined;
-				let endPrompt = (): void => undefined;
 				let presentation: PluginUICustomHostRequest | undefined;
 				let cancel = (): void => undefined;
 				const releaseAdmission = (): void => {
@@ -1857,35 +1810,21 @@ const createPluginUIHost = ({
 						customUI.set(null);
 					}
 				};
-				const endPromptSafely = (): void => {
-					try {
-						endPrompt();
-					} catch {
-						// Prompt observers cannot prevent custom UI cleanup.
-					}
-				};
+
 				const finish = (
 					value: Value | undefined,
 					error?: PluginUICustomError,
 					closePendingInvitation = true
 				): void => {
-					if (settled) {
+					if (error !== undefined) {
+						lifetime?.settle({ kind: "reject", error });
 						return;
 					}
-					settled = true;
-					activeRequests.delete(cancel);
-					releaseAdmission();
-					if (closePendingInvitation) {
-						closeInvitation();
-					}
-					controller.abort();
-					clearPresentation();
-					endPromptSafely();
-					if (error === undefined) {
-						result.resolve(value);
-					} else {
-						result.reject(error);
-					}
+					lifetime?.settle(
+						closePendingInvitation
+							? { kind: "resolve", value }
+							: { kind: "dismiss" }
+					);
 				};
 				cancel = () => finish(undefined);
 				const fail = (error: unknown): void => {
@@ -1920,12 +1859,27 @@ const createPluginUIHost = ({
 					presentationHandle,
 				});
 				activeCustomRequest = cancel;
-				activeRequests.add(cancel);
-				try {
-					endPrompt = beginPrompt("custom", title);
-				} catch (error) {
-					fail(error);
-					return result.promise;
+				lifetime = requests.open<Value | undefined>({
+					kind: "custom",
+					title,
+					defaultValue: undefined,
+					cleanup: (outcome) => {
+						releaseAdmission();
+						try {
+							if (outcome.kind !== "dismiss") {
+								closeInvitation();
+							}
+						} finally {
+							try {
+								controller.abort();
+							} finally {
+								clearPresentation();
+							}
+						}
+					},
+				});
+				if (!lifetime.isPending()) {
+					return lifetime.promise;
 				}
 
 				invitationOpen = invocation !== "command";
@@ -1937,7 +1891,11 @@ const createPluginUIHost = ({
 				};
 				const accept = (): void => {
 					if (
-						!canAcceptPluginUICustomInvitation(settled, accepted, presentation)
+						!canAcceptPluginUICustomInvitation(
+							!lifetime?.isPending(),
+							accepted,
+							presentation
+						)
 					) {
 						return;
 					}
@@ -1957,7 +1915,7 @@ const createPluginUIHost = ({
 					cancel,
 					fail
 				);
-				return result.promise;
+				return lifetime.promise;
 			};
 
 			const ui: PluginUI = Object.freeze({
@@ -2167,9 +2125,7 @@ const createPluginUIHost = ({
 						return;
 					}
 					closed = true;
-					for (const cancel of [...activeRequests]) {
-						cancel();
-					}
+					requests.close();
 					for (const unsubscribe of [...ownerInputSubscriptions]) {
 						unsubscribe();
 					}
