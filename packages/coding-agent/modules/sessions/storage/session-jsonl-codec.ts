@@ -3,16 +3,23 @@ import {
 	type SessionMessageId,
 	type SessionRecord,
 	type SessionSubmissionStatus,
+	toAgentTurnId,
+	toSessionMessageId,
+	toSessionRecordId,
+	toSubmissionId,
 } from "@wincode/agent-core";
 import { modelUsageSchema, thinkingLevelSchema } from "@wincode/ai";
-import { stableStringifyJson } from "@wincode/utils";
+import { omitUndefined, stableStringifyJson } from "@wincode/utils";
 import { z } from "zod";
 import {
 	type CompactionId,
 	isValidSessionId,
 	type SessionHistoryEntryId,
 	type SessionId,
+	toCompactionId,
 	toSessionHistoryEntryId,
+	toSessionId,
+	toSessionUsageEntryId,
 	type WorkspaceId,
 } from "../../../shared/identifiers";
 import { providerModelSelectionSchema } from "../../providers/provider-model-selection";
@@ -34,6 +41,8 @@ import {
 	validatePluginSessionStatePluginId,
 	validatePluginSessionStateSchemaVersion,
 } from "../session-plugin-state";
+import type { SessionUsageContribution } from "../usage/session-statistics";
+import type { SessionForkProvenance } from "./session-lifecycle";
 import { getSessionRecordValidationError } from "./session-record";
 
 export const SESSION_LOG_FORMAT_VERSION = 5;
@@ -643,6 +652,91 @@ export type SessionForkedPayload = z.infer<typeof sessionForkedPayloadSchema>;
 export const parseSessionForkedPayload = (
 	value: unknown
 ): SessionForkedPayload => sessionForkedPayloadSchema.parse(value);
+
+const toSessionUsageContribution = (
+	contribution: SessionForkedPayload["inheritedUsage"][number]
+): SessionUsageContribution => {
+	const identity = contribution.identity;
+	let mappedIdentity: SessionUsageContribution["identity"];
+	if (identity.kind === "record") {
+		mappedIdentity = {
+			kind: "record",
+			recordId: toSessionRecordId(identity.recordId),
+			sessionId: toSessionId(identity.sessionId),
+		};
+	} else if (identity.kind === "usage-entry") {
+		mappedIdentity = {
+			entryId: toSessionUsageEntryId(identity.entryId),
+			kind: "usage-entry",
+			sessionId: toSessionId(identity.sessionId),
+		};
+	} else {
+		mappedIdentity = {
+			compactionId: toCompactionId(identity.compactionId),
+			kind: "compaction",
+			sessionId: toSessionId(identity.sessionId),
+		};
+	}
+	return {
+		...omitUndefined({
+			compactionId:
+				contribution.compactionId === undefined
+					? undefined
+					: toCompactionId(contribution.compactionId),
+		}),
+		cost: contribution.cost,
+		identity: mappedIdentity,
+		model: contribution.model,
+		...omitUndefined({
+			turnId:
+				contribution.turnId === undefined
+					? undefined
+					: toAgentTurnId(contribution.turnId),
+		}),
+		usage: contribution.usage,
+	};
+};
+
+export const toSessionForkProvenance = (
+	value: unknown
+): SessionForkProvenance => {
+	const payload = parseSessionForkedPayload(value);
+	return {
+		inheritedCompactionIds: payload.inheritedCompactionIds.map(toCompactionId),
+		inheritedRecordIds: payload.inheritedRecordIds.map(toSessionRecordId),
+		inheritedSubmissions: payload.inheritedSubmissions.map((submission) => ({
+			...omitUndefined({ failure: submission.failure }),
+			sourceMessageId: toSessionMessageId(submission.sourceMessageId),
+			sourceRecordId: toSessionRecordId(submission.sourceRecordId),
+			sourceSubmissionId: toSubmissionId(submission.sourceSubmissionId),
+			status: submission.status,
+			targetMessageId: toSessionMessageId(submission.targetMessageId),
+			targetRecordId: toSessionRecordId(submission.targetRecordId),
+			targetSubmissionId: toSubmissionId(submission.targetSubmissionId),
+		})),
+		inheritedUsage: payload.inheritedUsage.map(toSessionUsageContribution),
+		sourceLogId: payload.sourceLogId,
+		sourceMessageId: toSessionMessageId(payload.sourceMessageId),
+		sourceRecordId: toSessionRecordId(payload.sourceRecordId),
+		sourceSequence: payload.sourceSequence,
+		sourceSessionId: toSessionId(payload.sourceSessionId),
+		sourceTurnId: toAgentTurnId(payload.sourceTurnId),
+		targetMessageId: toSessionMessageId(payload.targetMessageId),
+		targetRecordId: toSessionRecordId(payload.targetRecordId),
+		targetTurnId: toAgentTurnId(payload.targetTurnId),
+	};
+};
+
+export const recordFromSessionLogEntry = (
+	entry: SessionLogEntry
+): SessionRecord | undefined => {
+	if (entry.envelope.type === "record.committed") {
+		return entry.envelope.payload.record as SessionRecord;
+	}
+	if (entry.envelope.type === "session.created") {
+		return entry.envelope.payload.initialRecord as SessionRecord | undefined;
+	}
+};
 
 const pluginSessionStateKeySchema = z.string().superRefine((key, context) => {
 	try {

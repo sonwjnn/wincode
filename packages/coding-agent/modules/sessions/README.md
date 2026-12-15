@@ -328,6 +328,7 @@ replays them.
 - `session-storage.ts` — the aggregate of six facets, used at storage and runtime assembly boundaries.
 - `session-projection.ts` — internal SQLite projection contract, used by local storage implementations and focused projection tests.
 - `session-log.ts` — authoritative JSONL write contract, canonical-root queue registry, intents, receipts, quarantine.
+- `session-log-derivation.ts` — builds a new Session Log from one history path, for Session Forks and branch bundles; reads and writes no files.
 - `projected-session.ts` — `ProjectedSession` handle, `atHead()`/`at(readPoint)` read modes, projection catch-up.
 - `prompt-history.ts` — workspace prompt history, which is not a Session facet.
 - `get-session-storage.ts` — cached local facet factory.

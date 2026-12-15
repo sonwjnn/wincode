@@ -246,6 +246,82 @@ test("UI fork retries reuse a durable ID, then allow a later fork of the same cu
 	}
 });
 
+test("forking a turn started from the root excludes the abandoned creation Record", async () => {
+	const persistence = createPersistence("fork-root-sibling");
+	const turnId = agentTurnId("fork-root-sibling-turn");
+	try {
+		const created = await persistence.storage.createSession({
+			agent: agentId("build"),
+			message: createSessionUserMessage("Abandoned first message."),
+			model: DEFAULT_PROVIDER_MODEL_SELECTION,
+			turnId: agentTurnId("fork-root-sibling-abandoned-turn"),
+		});
+		await persistence.storage.navigateSessionHistory(created.id, {
+			operationId: "fork-root-sibling-navigate",
+			targetEntryId: null,
+		});
+		await persistence.storage.commitSessionRecord({
+			record: buildUserSessionRecord({
+				agentId: agentId("build"),
+				message: createSessionUserMessage("Fresh start."),
+				model: DEFAULT_PROVIDER_MODEL_SELECTION,
+				turnId,
+			}),
+			sessionId: created.id,
+		});
+		const terminal: SessionRecord = {
+			agentId: agentId("build"),
+			id: sessionRecordId("fork-root-sibling-checkpoint"),
+			messages: [
+				{
+					id: sessionMessageId("fork-root-sibling-message"),
+					parts: [{ text: "Fresh answer.", type: "text" }],
+					role: "assistant",
+				},
+			],
+			model: DEFAULT_PROVIDER_MODEL_SELECTION,
+			outcome: {
+				kind: "assistant",
+				terminal: { finishedAt: 1_800_000_000_000, kind: "completed" },
+			},
+			turnId,
+			version: SESSION_RECORD_VERSION,
+		};
+		await persistence.storage.commitSessionRecord({
+			record: terminal,
+			sessionId: created.id,
+		});
+
+		const forked = await invokeFork(
+			persistence.storage,
+			created.id,
+			{ recordId: terminal.id },
+			"fork-root-sibling-operation"
+		);
+
+		const forkPath = await persistence.storage.readSessionHistoryPath(
+			forked.id
+		);
+		expect(
+			forkPath.records.flatMap(({ messages }) =>
+				messages.map(({ parts }) => parts)
+			)
+		).toEqual([
+			[{ text: "Fresh start.", type: "text" }],
+			[{ text: "Fresh answer.", type: "text" }],
+		]);
+		const forkTree = await persistence.storage.readSessionHistoryTreePage(
+			forked.id
+		);
+		const [firstEntry, secondEntry] = forkTree.entries;
+		expect(forkTree.entries).toHaveLength(2);
+		expect(firstEntry?.parentEntryId).toBeNull();
+		expect(secondEntry?.parentEntryId).toBe(firstEntry?.id);
+	} finally {
+		persistence.close();
+	}
+});
+
 test("forked attachment references remain live after source deletion and attachment collection", async () => {
 	const databasePath = path.join(temporaryRoot, "attachment-fork.sqlite");
 	const operational = createDatabase(databasePath);
