@@ -1077,16 +1077,12 @@ test("Session SDK holds a reload-blocking lease through Provider availability an
 			manager.withIdleForReload(async () => {
 				reloadActionRan = true;
 			})
-		).rejects.toThrow(
-			"Cannot reload resources while Session work is being admitted."
-		);
+		).rejects.toMatchObject({ reason: "work" });
 		expect(reloadActionRan).toBe(false);
 		releaseAvailability.resolve();
 		await expect(
 			manager.withIdleForReload(async () => undefined)
-		).rejects.toThrow(
-			"Cannot reload resources while Session work is being admitted."
-		);
+		).rejects.toMatchObject({ reason: "work" });
 		const admission = await pendingPrompt;
 		expect(admission.rejected).toBe(false);
 	} finally {

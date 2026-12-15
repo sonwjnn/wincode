@@ -404,3 +404,27 @@ test("loads the distribution Plugin packages its policy names", async () => {
 	await services.shutdown();
 	expect(await lifecycleLog()).toEqual(["start", "shutdown"]);
 });
+
+test("shutting down during a Session deletion completes it before storage closes", async () => {
+	const directory = path.join(testDirectory, "delete-during-shutdown");
+	await fs.mkdir(directory);
+	const services = await openSessionServices({
+		policy: {
+			cwd: workspace,
+			databasePath: path.join(directory, "sessions.sqlite"),
+			plugins: { paths: [] },
+			workspace,
+		},
+		sources: { ...sources, storage: undefined },
+	});
+	const { id } = await services.storage.createEmptySession({
+		model: { modelId: modelId("gpt-5.6-luna"), providerId: "openai" },
+	});
+	const deletion = services.capabilities
+		.getSessionHostManager()
+		.withIdleForSessionLifecycle(id, () => services.storage.deleteSession(id));
+
+	await services.shutdown();
+
+	expect(await deletion).toMatchObject({ kind: "committed" });
+});

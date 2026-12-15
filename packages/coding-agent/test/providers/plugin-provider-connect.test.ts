@@ -85,7 +85,7 @@ const withSessionWork = async <Result>(
 ): Promise<Result> => {
 	const admission = manager.tryAcquireSessionWork();
 	if (admission.kind === "rejected") {
-		throw new Error(admission.reason);
+		throw admission.error;
 	}
 	try {
 		return await action();
@@ -211,7 +211,7 @@ test("OpenRouter connect holds reload admission until asynchronous model discove
 			manager.withIdleForReload(async () => {
 				reloadActionStarted = true;
 			})
-		).rejects.toThrow("Session work is being admitted");
+		).rejects.toMatchObject({ reason: "work" });
 		expect(reloadActionStarted).toBe(false);
 
 		releaseDiscovery.resolve();
@@ -277,7 +277,7 @@ test("a pending Plugin connect holds reload admission and cannot redirect creden
 		await started.promise;
 		await expect(
 			manager.withIdleForReload(async () => undefined)
-		).rejects.toThrow("Session work is being admitted");
+		).rejects.toMatchObject({ reason: "work" });
 
 		// Simulate a replacement racing past the manager gate: the operation must
 		// retain the captured source-A collection rather than use the live facade.
@@ -289,7 +289,7 @@ test("a pending Plugin connect holds reload admission and cannot redirect creden
 		await discoveryStarted.promise;
 		await expect(
 			manager.withIdleForReload(async () => undefined)
-		).rejects.toThrow("Session work is being admitted");
+		).rejects.toMatchObject({ reason: "work" });
 		releaseDiscovery.resolve();
 		await pendingConnect;
 
@@ -356,7 +356,7 @@ test("aborting during a successful credential write reports saved and skips disc
 		abortController.abort(new DOMException("dialog dismissed", "AbortError"));
 		await expect(
 			manager.withIdleForReload(async () => undefined)
-		).rejects.toThrow("Session work is being admitted");
+		).rejects.toMatchObject({ reason: "work" });
 		releaseWrite.resolve();
 		expect(await pendingConnect).toEqual({ kind: "saved-before-cancelled" });
 		expect(
@@ -428,7 +428,7 @@ test("Plugin model discovery holds reload admission through trust revocation", a
 						trustChanged: true,
 					});
 				})
-			).rejects.toThrow("Session work is being admitted");
+			).rejects.toMatchObject({ reason: "work" });
 			expect(revocationActionStarted).toBe(false);
 			gate.release.resolve();
 			await pendingRefresh;

@@ -19,7 +19,16 @@ import type { SessionHistory } from "../storage/session-history";
 import type { SessionLifecycle } from "../storage/session-lifecycle";
 import { projectSessionMessageRecords } from "../transcript-projection";
 import { assertImportedSessionAgentIsAvailable } from "./imported-session-agent";
+import {
+	createSessionAdmission,
+	type SessionOperation,
+} from "./session-admission";
 import { createSessionHost } from "./session-host";
+import {
+	type SessionHostAction,
+	SessionHostBusyError,
+	type SessionHostBusyReason,
+} from "./session-host-busy-error";
 import type {
 	HostManagerSelectionCapabilities,
 	PreparedSessionProviderComposition,
@@ -28,7 +37,6 @@ import type {
 	SessionHostManager,
 	SessionHostManagerEvent,
 	SessionHostOptions,
-	SessionLifecycleContext,
 } from "./types";
 
 type ManagedHostEntry = {
@@ -51,28 +59,94 @@ type ManagedHostEntry = {
 	pendingPluginSessionStorageError: Error | undefined;
 	sessionHistory: SessionHistory;
 	unloadCheck: Promise<void> | undefined;
+	/** Set when the last view left while Session work was still being accepted. */
+	unloadAfterWork: boolean;
 };
 
-export class SessionHostBusyError extends Error {
-	readonly code = "session_busy" as const;
-	readonly sessionId: SessionId;
+type ExclusiveAction = Exclude<SessionHostAction, "open" | "reload" | "work">;
 
-	constructor(sessionId: SessionId, message: string, cause?: unknown) {
-		super(message, cause === undefined ? undefined : { cause });
-		this.name = "SessionHostBusyError";
-		this.sessionId = sessionId;
+const operationFor = (action: SessionHostAction): SessionOperation => {
+	switch (action) {
+		case "open":
+			return "opening";
+		case "reload":
+		case "work":
+			return action;
+		default:
+			return "exclusive";
 	}
-}
+};
 
-export class SessionForkBusyError extends SessionHostBusyError {
-	readonly sourceSessionId: SessionId;
+type HostIdleRule = Readonly<{
+	/** Steering Messages still waiting to be processed do not count as work. */
+	allowsPendingSteering: boolean;
+	/** Storage that is blocked by a failed write does not count as busy. */
+	allowsBlockedStorage: boolean;
+}>;
 
-	constructor(sourceSessionId: SessionId, message: string, cause?: unknown) {
-		super(sourceSessionId, message, cause);
-		this.name = "SessionForkBusyError";
-		this.sourceSessionId = sourceSessionId;
+/**
+ * How idle an open Host must be. Closing or copying out a Session is the way
+ * to leave blocked storage behind, while the others build on what it holds.
+ */
+const HOST_IDLE_RULES: Readonly<
+	Record<ExclusiveAction | "reload" | "unload", HostIdleRule>
+> = {
+	"context-edit": { allowsBlockedStorage: false, allowsPendingSteering: false },
+	delete: { allowsBlockedStorage: true, allowsPendingSteering: false },
+	export: { allowsBlockedStorage: true, allowsPendingSteering: false },
+	fork: { allowsBlockedStorage: false, allowsPendingSteering: true },
+	navigation: { allowsBlockedStorage: false, allowsPendingSteering: false },
+	reload: { allowsBlockedStorage: false, allowsPendingSteering: false },
+	unload: { allowsBlockedStorage: true, allowsPendingSteering: false },
+};
+
+const hostWorkReason = (
+	entry: ManagedHostEntry,
+	host: SessionHost,
+	{ allowsBlockedStorage, allowsPendingSteering }: HostIdleRule
+): SessionHostBusyReason | undefined => {
+	const snapshot = host.getSnapshot();
+	if (snapshot.projectionBlocked && !allowsBlockedStorage) {
+		return "storage";
 	}
-}
+	if (
+		entry.pluginRuntime?.hasBackgroundWork(entry.sessionId) === true ||
+		snapshot.turnActive ||
+		snapshot.isCompacting ||
+		snapshot.executions.length > 0 ||
+		snapshot.queuedSubmissions.length > 0 ||
+		snapshot.steeringMessages.some(({ status }) => status === "processing")
+	) {
+		return "active";
+	}
+	if (snapshot.projectionBlocked) {
+		return;
+	}
+	if (snapshot.error !== null) {
+		return "error";
+	}
+	return snapshot.steeringMessages.length > 0 && !allowsPendingSteering
+		? "active"
+		: undefined;
+};
+
+const assertHostIdle = (
+	entry: ManagedHostEntry,
+	action: ExclusiveAction | "reload"
+): void => {
+	const { host } = entry;
+	let reason: SessionHostBusyReason | undefined;
+	if (!entry.openingComplete || host === undefined) {
+		reason = "opening";
+	} else if (entry.closing !== undefined || entry.unloadCheck !== undefined) {
+		reason = "closing";
+	} else {
+		reason = hostWorkReason(entry, host, HOST_IDLE_RULES[action]);
+	}
+	if (reason !== undefined) {
+		throw new SessionHostBusyError(action, reason, entry.sessionId);
+	}
+};
 
 let interactiveManager: SessionHostManager | undefined;
 
@@ -157,32 +231,10 @@ export const createSessionHostManager = (
 	processPluginRuntime?: PluginRuntime
 ): SessionHostManager => {
 	const entries = new Map<SessionId, ManagedHostEntry>();
-	const exclusiveSessionOperations = new Set<SessionId>();
-	const lifecycleSessionsInProgress = new Set<SessionId>();
-	const sessionLifecycleOperations = new Set<SessionId>();
-	const activeExclusiveCompletions = new Set<Promise<void>>();
-	const openRequestsBySession = new Map<SessionId, number>();
-	const sessionWorkAdmissionsBySession = new Map<SessionId, number>();
+	const admission = createSessionAdmission();
 	let currentPluginRuntime = processPluginRuntime;
 	const eventListeners = new Set<(event: SessionHostManagerEvent) => void>();
-	let shuttingDown = false;
-	let reloadInProgress = false;
-	let lifecycleInProgress = false;
-	let openRequestsInProgress = 0;
-	let sessionWorkAdmissionsInProgress = 0;
 	let shutdownPromise: Promise<void> | undefined;
-	const changeSessionCount = (
-		counts: Map<SessionId, number>,
-		sessionId: SessionId,
-		delta: 1 | -1
-	): void => {
-		const next = (counts.get(sessionId) ?? 0) + delta;
-		if (next === 0) {
-			counts.delete(sessionId);
-		} else {
-			counts.set(sessionId, next);
-		}
-	};
 	const emit = (event: SessionHostManagerEvent): void => {
 		for (const listener of [...eventListeners]) {
 			try {
@@ -192,44 +244,16 @@ export const createSessionHostManager = (
 			}
 		}
 	};
-	const canUnload = (
-		entry: ManagedHostEntry,
-		host: SessionHost,
-		{
-			allowPassiveSteeringMessages = false,
-		}: Readonly<{ allowPassiveSteeringMessages?: boolean }> = {}
-	): boolean => {
-		if (entry.pluginRuntime?.hasBackgroundWork(entry.sessionId) === true) {
-			return false;
-		}
-		const snapshot = host.agentSession.getSnapshot();
-		if (
-			snapshot.turnActive ||
-			snapshot.isCompacting ||
-			snapshot.steeringMessages.some(({ status }) => status === "processing")
-		) {
-			return false;
-		}
-		if (!snapshot.projectionBlocked && snapshot.error !== null) {
-			return false;
-		}
-		return !(
-			snapshot.executions.length > 0 ||
-			snapshot.queuedSubmissions.length > 0 ||
-			(!(allowPassiveSteeringMessages || snapshot.projectionBlocked) &&
-				snapshot.steeringMessages.length > 0)
-		);
-	};
+	const canUnload = (entry: ManagedHostEntry, host: SessionHost): boolean =>
+		hostWorkReason(entry, host, HOST_IDLE_RULES.unload) === undefined;
 	const maybeUnload = async (entry: ManagedHostEntry): Promise<void> => {
-		if (
-			shuttingDown ||
-			reloadInProgress ||
-			lifecycleInProgress ||
-			sessionLifecycleOperations.has(entry.sessionId) ||
-			lifecycleSessionsInProgress.has(entry.sessionId) ||
-			exclusiveSessionOperations.has(entry.sessionId) ||
-			!entry.openingComplete
-		) {
+		if (!entry.openingComplete) {
+			return;
+		}
+		const blockedBy = admission.blocksUnload(entry.sessionId);
+		if (blockedBy !== undefined) {
+			// Closing during work would reject a message the user already sent.
+			entry.unloadAfterWork ||= blockedBy === "work" && entry.views === 0;
 			return;
 		}
 		if (entry.unloadCheck !== undefined) {
@@ -248,17 +272,6 @@ export const createSessionHostManager = (
 		const unloadCheck = Promise.withResolvers<void>();
 		entry.unloadCheck = unloadCheck.promise;
 		try {
-			if (
-				entry.views > 0 ||
-				lifecycleSessionsInProgress.has(entry.sessionId) ||
-				exclusiveSessionOperations.has(entry.sessionId) ||
-				entry.host !== host ||
-				entry.closing !== undefined ||
-				sessionLifecycleOperations.has(entry.sessionId) ||
-				!canUnload(entry, host)
-			) {
-				return;
-			}
 			const closing = host.shutdown();
 			entry.closing = closing;
 			try {
@@ -365,6 +378,7 @@ export const createSessionHostManager = (
 				reportWriteOutcome: reportPluginWriteOutcome,
 			},
 			unloadCheck: undefined,
+			unloadAfterWork: false,
 		};
 		entries.set(sessionId, entry);
 		entry.unsubscribeBackgroundWork =
@@ -598,26 +612,16 @@ export const createSessionHostManager = (
 			}
 		}
 	};
-	const assertSessionOpenAdmission = (sessionId: SessionId): void => {
-		if (shuttingDown) {
-			throw new Error("The Session Host manager is shutting down.");
+	/** Takes a place for an operation, or throws why it cannot run now. */
+	const acquire = (
+		action: SessionHostAction,
+		sessionId?: SessionId
+	): (() => void) => {
+		const result = admission.acquire(operationFor(action), sessionId);
+		if (result.kind === "refused") {
+			throw new SessionHostBusyError(action, result.blockedBy, sessionId);
 		}
-		if (
-			lifecycleInProgress ||
-			lifecycleSessionsInProgress.has(sessionId) ||
-			sessionLifecycleOperations.has(sessionId)
-		) {
-			throw new Error("A Session lifecycle operation is in progress.");
-		}
-		if (reloadInProgress) {
-			throw new Error("Cannot open a Session while resources are reloading.");
-		}
-		if (exclusiveSessionOperations.has(sessionId)) {
-			throw new SessionHostBusyError(
-				sessionId,
-				"Cannot open a Session while an exclusive Session operation is in progress."
-			);
-		}
+		return result.release;
 	};
 	const openHost: SessionHostManager["openHost"] = async ({
 		autoContinue = true,
@@ -638,12 +642,9 @@ export const createSessionHostManager = (
 			hostOptions: Omit<SessionHostOptions, "storage">
 		): Promise<SessionHost> => createSessionHost({ ...hostOptions, storage });
 		let providerCollectionTransferred = false;
-		let openRequestStarted = false;
+		let releaseOpening: (() => void) | undefined;
 		try {
-			assertSessionOpenAdmission(sessionId);
-			openRequestsInProgress += 1;
-			changeSessionCount(openRequestsBySession, sessionId, 1);
-			openRequestStarted = true;
+			releaseOpening = acquire("open", sessionId);
 			if (
 				entries.get(sessionId) === undefined ||
 				providerModel !== undefined ||
@@ -679,10 +680,7 @@ export const createSessionHostManager = (
 			);
 			return entry.opening;
 		} finally {
-			if (openRequestStarted) {
-				openRequestsInProgress -= 1;
-				changeSessionCount(openRequestsBySession, sessionId, -1);
-			}
+			releaseOpening?.();
 			if (!providerCollectionTransferred) {
 				await providerCollection?.close().catch(() => undefined);
 			}
@@ -700,9 +698,8 @@ export const createSessionHostManager = (
 		if (shutdownPromise !== undefined) {
 			return shutdownPromise;
 		}
-		shuttingDown = true;
 		const closing = (async () => {
-			await Promise.allSettled([...activeExclusiveCompletions]);
+			await admission.close();
 			const opened = await Promise.allSettled(
 				[...entries.values()].map((entry) => entry.opening)
 			);
@@ -728,122 +725,34 @@ export const createSessionHostManager = (
 	const tryAcquireSessionWork: SessionHostManager["tryAcquireSessionWork"] = (
 		sessionId
 	) => {
-		if (shuttingDown) {
+		const result = admission.acquire("work", sessionId);
+		if (result.kind === "refused") {
 			return {
+				error: new SessionHostBusyError("work", result.blockedBy, sessionId),
 				kind: "rejected",
-				reason: "The Session Host manager is shutting down.",
 			};
 		}
-		if (
-			lifecycleInProgress ||
-			(sessionId === undefined
-				? lifecycleSessionsInProgress.size > 0
-				: lifecycleSessionsInProgress.has(sessionId))
-		) {
-			return {
-				kind: "rejected",
-				reason: "Cannot start Session work during a lifecycle operation.",
-			};
-		}
-		if (sessionId !== undefined && sessionLifecycleOperations.has(sessionId)) {
-			return {
-				kind: "rejected",
-				reason: "Cannot start Session work during a lifecycle operation.",
-			};
-		}
-		if (reloadInProgress) {
-			return {
-				kind: "rejected",
-				reason: "Cannot start Session work while resources are reloading.",
-			};
-		}
-		if (sessionId !== undefined && exclusiveSessionOperations.has(sessionId)) {
-			return {
-				kind: "rejected",
-				reason:
-					"Cannot start Session work during an exclusive Session operation.",
-			};
-		}
-		sessionWorkAdmissionsInProgress += 1;
-		if (sessionId !== undefined) {
-			changeSessionCount(sessionWorkAdmissionsBySession, sessionId, 1);
-		}
-		let released = false;
 		return Object.freeze({
 			kind: "admitted" as const,
 			release: () => {
-				if (released) {
-					return;
-				}
-				released = true;
-				sessionWorkAdmissionsInProgress -= 1;
-				if (sessionId !== undefined) {
-					changeSessionCount(sessionWorkAdmissionsBySession, sessionId, -1);
+				result.release();
+				const entry =
+					sessionId === undefined ? undefined : entries.get(sessionId);
+				if (entry?.unloadAfterWork) {
+					// More work may still be running; unloading then waits for it too.
+					entry.unloadAfterWork = false;
+					void maybeUnload(entry);
 				}
 			},
 		});
 	};
-	const assertNoPendingAdmissions = (): void => {
-		if (shuttingDown) {
-			throw new Error("The Session Host manager is shutting down.");
-		}
-		if (lifecycleInProgress || lifecycleSessionsInProgress.size > 0) {
-			throw new Error(
-				"Cannot reload resources during a Session lifecycle operation."
-			);
-		}
-		if (sessionLifecycleOperations.size > 0) {
-			throw new Error(
-				"Cannot start another lifecycle operation while a Session export is in progress."
-			);
-		}
-		if (openRequestsInProgress > 0) {
-			throw new Error("Cannot reload resources while a Session is opening.");
-		}
-		if (sessionWorkAdmissionsInProgress > 0) {
-			throw new Error(
-				"Cannot reload resources while Session work is being admitted."
-			);
-		}
-		if (activeExclusiveCompletions.size > 0) {
-			throw new Error(
-				"Cannot reload resources while an exclusive Session operation is in progress."
-			);
-		}
-	};
 	const assertIdleForReload: SessionHostManager["assertIdleForReload"] =
 		async () => {
-			assertNoPendingAdmissions();
+			if (shutdownPromise !== undefined) {
+				throw new SessionHostBusyError("reload", "shutdown");
+			}
 			for (const entry of entries.values()) {
-				const host = entry.host;
-				if (!entry.openingComplete || host === undefined) {
-					throw new Error(
-						"Cannot reload resources while a Session is opening."
-					);
-				}
-				if (entry.closing !== undefined || entry.unloadCheck !== undefined) {
-					throw new Error(
-						"Cannot reload resources while a Session is closing."
-					);
-				}
-				const snapshot = host.getSnapshot();
-				if (snapshot.error !== null) {
-					throw new Error(
-						"Cannot reload resources while a Session has an unresolved error."
-					);
-				}
-				if (
-					snapshot.turnActive ||
-					snapshot.isCompacting ||
-					snapshot.executions.length > 0 ||
-					snapshot.queuedSubmissions.length > 0 ||
-					snapshot.steeringMessages.length > 0 ||
-					entry.pluginRuntime?.hasBackgroundWork(entry.sessionId) === true
-				) {
-					throw new Error(
-						"Cannot reload resources while Session work is running. Wait for active turns and Plugin tasks to finish, then try again."
-					);
-				}
+				assertHostIdle(entry, "reload");
 			}
 		};
 	const updateEntryPluginRuntime = (
@@ -924,7 +833,7 @@ export const createSessionHostManager = (
 	};
 	const replacePluginRuntime: SessionHostManager["replacePluginRuntime"] =
 		async (runtime, { trustChanged = false } = {}) => {
-			if (!reloadInProgress) {
+			if (!admission.isReloading()) {
 				throw new Error(
 					"Plugin runtime replacement requires a resource reload."
 				);
@@ -979,9 +888,7 @@ export const createSessionHostManager = (
 	): Promise<void> => {
 		const host = entry.host;
 		if (host === undefined) {
-			throw new Error(
-				"Cannot start a lifecycle operation while a Session is opening."
-			);
+			throw new SessionHostBusyError("delete", "opening", entry.sessionId);
 		}
 		const closing = host.shutdown();
 		entry.closing = closing;
@@ -997,318 +904,57 @@ export const createSessionHostManager = (
 			}
 		}
 	};
-	const assertExportLifecycleAdmission = (sessionId: SessionId): void => {
-		if (reloadInProgress) {
-			throw new Error("Cannot export a Session while resources are reloading.");
-		}
-		if (shuttingDown || lifecycleInProgress) {
-			throw new Error("Cannot export a Session during a lifecycle operation.");
-		}
-		if (
-			sessionLifecycleOperations.has(sessionId) ||
-			lifecycleSessionsInProgress.has(sessionId) ||
-			exclusiveSessionOperations.has(sessionId)
-		) {
-			throw new Error(
-				"Cannot export a Session while another lifecycle operation is in progress."
-			);
-		}
-		if ((openRequestsBySession.get(sessionId) ?? 0) > 0) {
-			throw new Error("Cannot export a Session while it is opening.");
-		}
-		if ((sessionWorkAdmissionsBySession.get(sessionId) ?? 0) > 0) {
-			throw new Error(
-				"Cannot export a Session while its work is being admitted."
-			);
+	const unloadIfUnused = (entry: ManagedHostEntry | undefined): void => {
+		if (entry?.views === 0) {
+			void maybeUnload(entry);
 		}
 	};
-	const assertSessionLifecycleAdmission = (
-		operation: "delete" | "reset",
-		sessionId: SessionId
-	): void => {
-		if (shuttingDown || lifecycleInProgress) {
-			throw new Error(
-				`Cannot ${operation} during a Session lifecycle operation.`
-			);
-		}
-		if (
-			lifecycleSessionsInProgress.has(sessionId) ||
-			sessionLifecycleOperations.has(sessionId)
-		) {
-			throw new Error(
-				`Cannot ${operation} while this Session is in a lifecycle operation.`
-			);
-		}
-		if (exclusiveSessionOperations.has(sessionId)) {
-			throw new Error(
-				`Cannot ${operation} while an exclusive Session operation is in progress.`
-			);
-		}
-		if ((openRequestsBySession.get(sessionId) ?? 0) > 0) {
-			throw new Error(`Cannot ${operation} while this Session is opening.`);
-		}
-		if ((sessionWorkAdmissionsBySession.get(sessionId) ?? 0) > 0) {
-			throw new Error(
-				`Cannot ${operation} while this Session has work being admitted.`
-			);
-		}
-	};
-	const assertLifecycleAdmission = (
-		operation: "delete" | "export" | "reset",
-		sessionId?: SessionId
-	): void => {
-		if (operation === "export") {
-			if (sessionId === undefined) {
-				throw new Error("Cannot export a Session without its Session ID.");
-			}
-			assertExportLifecycleAdmission(sessionId);
-			return;
-		}
-		if (reloadInProgress) {
-			const lifecycleAction =
-				operation === "reset" ? "reset Session data" : "delete a Session";
-			throw new Error(
-				`Cannot ${lifecycleAction} while resources are reloading.`
-			);
-		}
-		if (sessionId === undefined) {
-			assertNoPendingAdmissions();
-			return;
-		}
-		assertSessionLifecycleAdmission(operation, sessionId);
-	};
-	const assertExclusiveAdmission = (
+	const runExclusive = async <Result>(
+		action: ExclusiveAction,
 		sessionId: SessionId,
-		operation: "fork" | "context edit" | "history navigation"
-	): void => {
-		const busy = (message: string, cause?: unknown): never => {
-			throw operation === "fork"
-				? new SessionForkBusyError(sessionId, message, cause)
-				: new SessionHostBusyError(sessionId, message, cause);
-		};
-		const action = {
-			fork: "fork a Session",
-			"context edit": "edit Session Context",
-			"history navigation": "navigate Session history",
-		}[operation];
-		if (shuttingDown) {
-			busy("The Session Host manager is shutting down.");
-		}
-		if (
-			lifecycleInProgress ||
-			lifecycleSessionsInProgress.has(sessionId) ||
-			sessionLifecycleOperations.has(sessionId)
-		) {
-			busy(`Cannot ${action} during a lifecycle operation.`);
-		}
-		if (reloadInProgress) {
-			busy(`Cannot ${action} while resources are reloading.`);
-		}
-		if (exclusiveSessionOperations.has(sessionId)) {
-			busy(
-				"Another exclusive operation is already in progress for this Session."
-			);
-		}
-		if ((openRequestsBySession.get(sessionId) ?? 0) > 0) {
-			busy(`Cannot ${action} while its Host is opening.`);
-		}
-		if ((sessionWorkAdmissionsBySession.get(sessionId) ?? 0) > 0) {
-			busy(`Cannot ${action} while Session work is being admitted.`);
-		}
-	};
-	const assertEntryIdleForLifecycle = (
-		entry: ManagedHostEntry,
-		operation: "delete" | "export" | "reset"
-	): void => {
-		const host = entry.host;
-		if (!entry.openingComplete || host === undefined) {
-			throw new Error(
-				"Cannot start a lifecycle operation while a Session is opening."
-			);
-		}
-		if (entry.closing !== undefined || entry.unloadCheck !== undefined) {
-			throw new Error(
-				"Cannot start a lifecycle operation while a Session is closing."
-			);
-		}
-		if (!canUnload(entry, host)) {
-			throw new Error(
-				operation === "reset"
-					? "Cannot reset Session data while a Host has active or pending work."
-					: `Cannot ${operation} a Session while its Host has active or pending work.`
-			);
-		}
-	};
-	const assertEntryIdleForFork = (entry: ManagedHostEntry): void => {
-		const busy = (message: string): never => {
-			throw new SessionForkBusyError(entry.sessionId, message);
-		};
-		const host = entry.host;
-		if (!entry.openingComplete || host === undefined) {
-			throw new SessionForkBusyError(
-				entry.sessionId,
-				"Cannot start a fork while the Session Host is opening."
-			);
-		}
-		if (entry.closing !== undefined || entry.unloadCheck !== undefined) {
-			busy("Cannot fork a Session while its Host is closing.");
-		}
-		const snapshot = host.getSnapshot();
-		if (snapshot.projectionBlocked) {
-			busy("Cannot fork a Session with unresolved storage state.");
-		}
-		if (!canUnload(entry, host, { allowPassiveSteeringMessages: true })) {
-			busy("Cannot fork a Session while its Host has active or pending work.");
-		}
-	};
-	const assertEntryIdleForNavigation = (entry: ManagedHostEntry): void => {
-		const busy = (message: string): never => {
-			throw new SessionHostBusyError(entry.sessionId, message);
-		};
-		const host = entry.host;
-		if (host === undefined) {
-			throw new SessionHostBusyError(
-				entry.sessionId,
-				"Cannot navigate Session history while its Host is opening."
-			);
-		}
-		if (!entry.openingComplete) {
-			busy("Cannot navigate Session history while its Host is opening.");
-		}
-		if (entry.closing !== undefined || entry.unloadCheck !== undefined) {
-			busy("Cannot navigate Session history while its Host is closing.");
-		}
-		if (host.getSnapshot().projectionBlocked) {
-			busy("Cannot navigate Session history with unresolved storage state.");
-		}
-		if (!canUnload(entry, host)) {
-			busy(
-				"Cannot navigate Session history while the Host has active or pending work."
-			);
-		}
-	};
-	const assertEntryIdleForContextEdit = (entry: ManagedHostEntry): void => {
-		const busy = (message: string): never => {
-			throw new SessionHostBusyError(entry.sessionId, message);
-		};
-		const host = entry.host;
-		if (!entry.openingComplete || host === undefined) {
-			throw new SessionHostBusyError(
-				entry.sessionId,
-				"Cannot edit Session Context while the Host is opening."
-			);
-		}
-		if (entry.closing !== undefined || entry.unloadCheck !== undefined) {
-			busy("Cannot edit Session Context while the Host is closing.");
-		}
-		if (host.getSnapshot().projectionBlocked) {
-			busy("Cannot edit Session Context with unresolved storage state.");
-		}
-		if (!canUnload(entry, host)) {
-			busy(
-				"Cannot edit Session Context while the Host has active or pending work."
-			);
-		}
-	};
-	const runLifecycleAction = async <Result>(
-		openEntries: readonly ManagedHostEntry[],
-		action: (context: SessionLifecycleContext) => Promise<Result>,
-		sessionId?: SessionId
+		run: (entry: ManagedHostEntry | undefined) => Promise<Result>
 	): Promise<Result> => {
-		if (sessionId === undefined) {
-			lifecycleInProgress = true;
-		} else {
-			lifecycleSessionsInProgress.add(sessionId);
+		const release = acquire(action, sessionId);
+		const entry = entries.get(sessionId);
+		try {
+			if (entry !== undefined) {
+				assertHostIdle(entry, action);
+			}
+		} catch (error) {
+			// A refusal changes nothing, so it must not unload the Host either.
+			release();
+			throw error;
 		}
 		try {
-			for (const entry of openEntries) {
-				await closeEntryForLifecycle(entry);
-			}
-			return await action({ existingHostWriter: false });
+			return await run(entry);
 		} finally {
-			if (sessionId === undefined) {
-				lifecycleInProgress = false;
-			} else {
-				lifecycleSessionsInProgress.delete(sessionId);
-			}
-			for (const entry of entries.values()) {
-				if (entry.views === 0) {
-					void maybeUnload(entry);
-				}
-			}
+			release();
+			unloadIfUnused(entries.get(sessionId));
 		}
 	};
 	const withIdleForSessionLifecycle: SessionHostManager["withIdleForSessionLifecycle"] =
-		async (sessionId, action, operation = "delete") => {
-			assertLifecycleAdmission(operation, sessionId);
-			const entry = entries.get(sessionId);
-			if (entry !== undefined) {
-				assertEntryIdleForLifecycle(entry, operation);
-			}
-			if (operation === "export") {
-				sessionLifecycleOperations.add(sessionId);
-				try {
-					return await action({ existingHostWriter: entry !== undefined });
-				} finally {
-					sessionLifecycleOperations.delete(sessionId);
-					const current = entries.get(sessionId);
-					if (current?.views === 0) {
-						void maybeUnload(current);
-					}
+		(sessionId, action, operation = "delete") =>
+			runExclusive(operation, sessionId, async (entry) => {
+				if (operation === "export") {
+					return action({ existingHostWriter: entry !== undefined });
 				}
-			}
-			return runLifecycleAction(
-				entry === undefined ? [] : [entry],
-				action,
-				sessionId
-			);
-		};
-	const runExclusiveSessionAction = async <Result>(
-		sessionId: SessionId,
-		entry: ManagedHostEntry | undefined,
-		action: (host: SessionHost | undefined) => Promise<Result>
-	): Promise<Result> => {
-		const completed = Promise.withResolvers<void>();
-		exclusiveSessionOperations.add(sessionId);
-		activeExclusiveCompletions.add(completed.promise);
-		try {
-			return await action(entry?.host);
-		} finally {
-			exclusiveSessionOperations.delete(sessionId);
-			activeExclusiveCompletions.delete(completed.promise);
-			completed.resolve();
-			if (entry?.views === 0) {
-				void maybeUnload(entry);
-			}
-		}
-	};
-	const withIdleForSessionFork: SessionHostManager["withIdleForSessionFork"] =
-		async (sessionId, action) => {
-			assertExclusiveAdmission(sessionId, "fork");
-			const entry = entries.get(sessionId);
-			if (entry !== undefined) {
-				assertEntryIdleForFork(entry);
-			}
-			return runExclusiveSessionAction(sessionId, entry, action);
-		};
+				if (entry !== undefined) {
+					await closeEntryForLifecycle(entry);
+				}
+				return action({ existingHostWriter: false });
+			});
+	const withIdleForSessionFork: SessionHostManager["withIdleForSessionFork"] = (
+		sessionId,
+		action
+	) => runExclusive("fork", sessionId, (entry) => action(entry?.host));
 	const withIdleForSessionContextEdit: SessionHostManager["withIdleForSessionContextEdit"] =
-		async (sessionId, action) => {
-			assertExclusiveAdmission(sessionId, "context edit");
-			const entry = entries.get(sessionId);
-			if (entry !== undefined) {
-				assertEntryIdleForContextEdit(entry);
-			}
-			return runExclusiveSessionAction(sessionId, entry, action);
-		};
+		(sessionId, action) =>
+			runExclusive("context-edit", sessionId, (entry) => action(entry?.host));
 	const withIdleForSessionNavigation: SessionHostManager["withIdleForSessionNavigation"] =
-		async (sessionId, request, action) => {
+		(sessionId, request, action) => {
 			const { operationId, targetEntryId } = request;
-			assertExclusiveAdmission(sessionId, "history navigation");
-			const entry = entries.get(sessionId);
-			if (entry !== undefined) {
-				assertEntryIdleForNavigation(entry);
-			}
-			return runExclusiveSessionAction(sessionId, entry, async (host) => {
+			return runExclusive("navigation", sessionId, async (entry) => {
+				const host = entry?.host;
 				if (host === undefined || entry === undefined) {
 					return action(host);
 				}
@@ -1348,39 +994,17 @@ export const createSessionHostManager = (
 				);
 			});
 		};
-	const withIdleForSessionDataReset: SessionHostManager["withIdleForSessionDataReset"] =
-		async (action) => {
-			assertLifecycleAdmission("reset");
-			const openEntries = [...entries.values()].sort((left, right) =>
-				left.sessionId.localeCompare(right.sessionId)
-			);
-			for (const entry of openEntries) {
-				assertEntryIdleForLifecycle(entry, "reset");
-			}
-			return runLifecycleAction(openEntries, action);
-		};
 	const withIdleForReload: SessionHostManager["withIdleForReload"] = async (
 		action
 	) => {
-		if (shuttingDown) {
-			throw new Error("The Session Host manager is shutting down.");
-		}
-		if (reloadInProgress) {
-			throw new Error("A resource reload is already in progress.");
-		}
-		if (lifecycleInProgress) {
-			throw new Error("A Session lifecycle operation is in progress.");
-		}
-		reloadInProgress = true;
+		const release = acquire("reload");
 		try {
 			await assertIdleForReload();
 			return await action();
 		} finally {
-			reloadInProgress = false;
+			release();
 			for (const entry of entries.values()) {
-				if (entry.views === 0) {
-					void maybeUnload(entry);
-				}
+				unloadIfUnused(entry);
 			}
 		}
 	};
@@ -1392,7 +1016,6 @@ export const createSessionHostManager = (
 		withIdleForSessionFork,
 		withIdleForSessionContextEdit,
 		withIdleForSessionNavigation,
-		withIdleForSessionDataReset,
 		withIdleForReload,
 		replacePluginRuntime,
 		onEvent: (listener) => {
@@ -1412,7 +1035,7 @@ export const withSessionManagerWork = async <Result>(
 ): Promise<Result> => {
 	const admission = manager.tryAcquireSessionWork(sessionId);
 	if (admission.kind === "rejected") {
-		throw new Error(admission.reason);
+		throw admission.error;
 	}
 	try {
 		return await action();

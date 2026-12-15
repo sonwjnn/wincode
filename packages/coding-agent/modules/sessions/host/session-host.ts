@@ -602,11 +602,14 @@ export const createSessionHost = async ({
 		const sessionWorkManager = capabilities.getSessionHostManager();
 		const withAsyncSessionWork = async <Result>(
 			action: () => Promise<Result>,
-			onRejected: (reason: string) => Result
+			onRejected?: (reason: string) => Result
 		): Promise<Result> => {
 			const admission = sessionWorkManager.tryAcquireSessionWork(sessionId);
 			if (admission.kind === "rejected") {
-				return onRejected(admission.reason);
+				if (onRejected === undefined) {
+					throw admission.error;
+				}
+				return onRejected(admission.error.message);
 			}
 			try {
 				return await action();
@@ -665,10 +668,7 @@ export const createSessionHost = async ({
 							sessionProviderCollection.subscribeComposition,
 						supportsModelDiscovery:
 							sessionProviderCollection.supportsModelDiscovery,
-						withSessionWork: (action) =>
-							withAsyncSessionWork(action, (reason) => {
-								throw new Error(reason);
-							}),
+						withSessionWork: (action) => withAsyncSessionWork(action),
 					}
 				: undefined
 		);
@@ -729,10 +729,7 @@ export const createSessionHost = async ({
 				isShutDown: () => isShutDown,
 				sessionId,
 				statefulAgent: openedStatefulAgent,
-				withSessionWork: (action) =>
-					withAsyncSessionWork(action, (reason) => {
-						throw new Error(reason);
-					}),
+				withSessionWork: (action) => withAsyncSessionWork(action),
 			}),
 			publish
 		);
@@ -776,19 +773,14 @@ export const createSessionHost = async ({
 			cancel: openedAgentSession.cancel,
 			cancelCompaction: openedAgentSession.cancelCompaction,
 			compact: (command) =>
-				withAsyncSessionWork(
-					() => {
-						if (importActivationPending) {
-							throw new Error(
-								IMPORTED_SESSION_COMPACTION_ACTIVATION_REQUIRED_MESSAGE
-							);
-						}
-						return openedAgentSession.compact(command);
-					},
-					(reason) => {
-						throw new Error(reason);
+				withAsyncSessionWork(() => {
+					if (importActivationPending) {
+						throw new Error(
+							IMPORTED_SESSION_COMPACTION_ACTIVATION_REQUIRED_MESSAGE
+						);
 					}
-				),
+					return openedAgentSession.compact(command);
+				}),
 			continue: () =>
 				withAsyncSessionWork(
 					async () => {

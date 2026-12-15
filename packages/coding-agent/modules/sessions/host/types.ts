@@ -27,6 +27,7 @@ import type {
 	SessionForkResult,
 } from "../storage/session-lifecycle";
 import type { SessionStorage } from "../storage/session-storage";
+import type { SessionHostBusyError } from "./session-host-busy-error";
 /**
  * What one Session Host needs from the surface that constructed it, as lazy
  * getters rather than values: a session outlives the render that supplied its
@@ -178,7 +179,7 @@ export type SessionHostManagerEvent = Readonly<{
 
 export type SessionWorkAdmission =
 	| Readonly<{ kind: "admitted"; release: () => void }>
-	| Readonly<{ kind: "rejected"; reason: string }>;
+	| Readonly<{ error: SessionHostBusyError; kind: "rejected" }>;
 
 export type SessionLifecycleContext = Readonly<{
 	existingHostWriter: boolean;
@@ -207,9 +208,6 @@ export type SessionHostManager = Readonly<{
 			host: SessionHost | undefined
 		) => Promise<SessionHistoryNavigationOutcome>
 	) => Promise<SessionHistoryNavigationOutcome>;
-	withIdleForSessionDataReset: <Result>(
-		action: () => Promise<Result>
-	) => Promise<Result>;
 	withIdleForReload: <Result>(action: () => Promise<Result>) => Promise<Result>;
 	/** Rebind open Plugin Session scopes and idle Provider compositions. */
 	replacePluginRuntime: (
