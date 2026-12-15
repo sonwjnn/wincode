@@ -48,6 +48,7 @@ import type {
 	PluginMessageRenderer,
 	PluginProcessStartHook,
 	PluginProviderRegistration,
+	PluginRegistrationAPI,
 	PluginRendererOptions,
 	PluginSessionHistoryNavigatedHook,
 	PluginSessionShutdownHook,
@@ -60,23 +61,23 @@ import type {
 } from "./public";
 import {
 	validatePluginAgent,
-	validatePluginCommand,
 	validatePluginProvider,
 	validatePluginShortcut,
-	validatePluginTool,
 } from "./registration";
+import {
+	createPluginRegistrations,
+	type PluginRegistrationScope,
+	type PluginRegistrations,
+} from "./registration-scopes";
 import {
 	createPluginRuntime,
 	type LoadedPlugin,
-	type PluginCommandDescriptor,
 	type PluginDiagnostic,
 	type PluginProviderDescriptor,
 	type PluginProviderSourceScope,
 	type PluginResourceDescriptor,
 	type PluginRuntime,
-	type PluginToolDescriptor,
 } from "./runtime";
-import type { PluginCommand, PluginTool } from "./types";
 
 export type PluginPackageReference = Readonly<{
 	factory?: PluginFactory;
@@ -113,7 +114,6 @@ type MutablePluginMarkdownTransformerRegistration = Readonly<{
 
 type MutablePluginDraft = {
 	agents: Map<string, PluginAgentRegistration>;
-	commands: Map<string, PluginCommand>;
 	entryRenderers: MutablePluginRendererRegistration<PluginEntryRenderer>[];
 	markdownTransformer?: MutablePluginMarkdownTransformerRegistration;
 	messageRenderers: MutablePluginRendererRegistration<PluginMessageRenderer>[];
@@ -137,7 +137,7 @@ type MutablePluginDraft = {
 	onSessionStart?: PluginSessionStartHook;
 	onShutdown?: PluginShutdownHook;
 	sourcePath: string;
-	tools: Map<string, PluginTool>;
+	registrationScope: PluginRegistrationScope<PluginRegistrationAPI>;
 	workspace: string;
 	sessionStateVersion?: number;
 };
@@ -163,7 +163,7 @@ const isTypeScriptPluginPath = (candidatePath: string): boolean =>
 const pluginIdentifierPattern = /^[a-z0-9_]+$/u;
 const pluginMcpServerNamePattern = /^[A-Za-z0-9_-]{1,64}$/u;
 const pluginResourceNamePattern = /^[a-z][a-z0-9_-]{0,63}$/u;
-const RESERVED_TOOL_NAMES = new Set([...codingToolNames, "skill"]);
+const RESERVED_TOOL_NAMES = [...codingToolNames, "skill"];
 const defaultMarkdownMessageTypes = [
 	"user",
 	"assistant",
@@ -265,10 +265,7 @@ const pluginPathsFromSources = (
 const createRegistrationAPI = (
 	plugin: MutablePluginDraft,
 	isOpen: () => boolean,
-	diagnostics: PluginDiagnostic[],
-	toolNames: ReadonlySet<string>,
-	commandNames: ReadonlySet<string>,
-	customCommandNames: ReadonlySet<string>
+	diagnostics: PluginDiagnostic[]
 ): PluginDefinitionAPI => {
 	const assertOpen = (): void => {
 		if (!isOpen()) {
@@ -547,60 +544,7 @@ const createRegistrationAPI = (
 				throw error;
 			}
 		},
-		registerCommand(command) {
-			assertOpen();
-			try {
-				const validated = validatePluginCommand(command);
-				const key = validated.name.toLowerCase();
-				if (commandNames.has(key)) {
-					if (customCommandNames.has(key)) {
-						addDiagnostic(
-							diagnostics,
-							`Plugin Command '/${validated.name}' was skipped because a custom command uses the same name.`,
-							plugin.sourcePath,
-							"warning"
-						);
-						return;
-					}
-					throw new Error(
-						`Plugin Command '/${validated.name}' collides with an active command.`
-					);
-				}
-				plugin.commands.set(key, validated);
-			} catch (error) {
-				addDiagnostic(
-					diagnostics,
-					`Plugin Command registration failed: ${messageFor(error)}`,
-					plugin.sourcePath
-				);
-				throw error;
-			}
-		},
-		registerTool(tool) {
-			assertOpen();
-			try {
-				const validated = validatePluginTool(tool);
-				const modelName =
-					validated.modelName ?? `plugin_${plugin.id}_${validated.name}`;
-				if (toolNames.has(modelName)) {
-					throw new Error(
-						`Plugin Tool name '${modelName}' collides with an active tool.`
-					);
-				}
-				plugin.tools.set(validated.name, validated);
-			} catch (error) {
-				addDiagnostic(
-					diagnostics,
-					`Plugin Tool registration failed: ${messageFor(error)}`,
-					plugin.sourcePath
-				);
-				throw error;
-			}
-		},
-		unregisterTool(name) {
-			assertOpen();
-			plugin.tools.delete(name);
-		},
+		...plugin.registrationScope.api,
 	});
 };
 
@@ -609,9 +553,7 @@ const createPluginAPI = (
 	setDraft: (draft: MutablePluginDraft) => void,
 	isOpen: () => boolean,
 	diagnostics: PluginDiagnostic[],
-	toolNames: ReadonlySet<string>,
-	commandNames: ReadonlySet<string>,
-	customCommandNames: ReadonlySet<string>,
+	registrations: PluginRegistrations,
 	promptSelectionBridge: PluginPromptSelectionBridge
 ): PluginAPI => {
 	let draft: MutablePluginDraft | undefined;
@@ -738,7 +680,6 @@ const createPluginAPI = (
 			}
 			const nextDraft: MutablePluginDraft = {
 				agents: new Map(),
-				commands: new Map(),
 				entryRenderers: [],
 				messageRenderers: [],
 				toolRenderers: [],
@@ -750,19 +691,15 @@ const createPluginAPI = (
 				id: identity.id,
 				...omitUndefined({ sessionStateVersion: identity.sessionStateVersion }),
 				sourcePath: context.sourcePath,
-				tools: new Map(),
+				registrationScope: registrations.openFactory({
+					id: identity.id,
+					sourcePath: context.sourcePath,
+				}),
 				workspace: context.workspace,
 			};
 			setDraft(nextDraft);
 			draft = nextDraft;
-			definitionAPI = createRegistrationAPI(
-				nextDraft,
-				isOpen,
-				diagnostics,
-				toolNames,
-				commandNames,
-				customCommandNames
-			);
+			definitionAPI = createRegistrationAPI(nextDraft, isOpen, diagnostics);
 			return definitionAPI;
 		},
 	});
@@ -770,8 +707,7 @@ const createPluginAPI = (
 
 const loadedPluginFromDraft = (
 	draft: MutablePluginDraft,
-	toolNames: Set<string>,
-	commandNames: Set<string>,
+	registrations: PluginRegistrations,
 	sourceScope?: PluginProviderSourceScope
 ): LoadedPlugin => {
 	if (!pluginIdentifierPattern.test(draft.id)) {
@@ -779,85 +715,8 @@ const loadedPluginFromDraft = (
 			"Plugin Identifier must contain only lowercase ASCII letters, digits, and underscores."
 		);
 	}
-	const tools = [...draft.tools.values()];
-	const commands = [...draft.commands.values()];
-	const localToolNames = new Set<string>();
-	const localModelNames = new Set<string>();
-	for (const tool of tools) {
-		if (localToolNames.has(tool.name)) {
-			throw new Error(
-				`Plugin Tool '${tool.name}' is registered more than once.`
-			);
-		}
-		localToolNames.add(tool.name);
-		const modelName = tool.modelName ?? `plugin_${draft.id}_${tool.name}`;
-		if (localModelNames.has(modelName)) {
-			throw new Error(
-				`Plugin Tool model-visible name '${modelName}' is registered more than once.`
-			);
-		}
-		localModelNames.add(modelName);
-		if (toolNames.has(modelName)) {
-			throw new Error(
-				`Plugin Tool name '${modelName}' collides with an active tool.`
-			);
-		}
-	}
-	const localCommandNames = new Set<string>();
-	for (const command of commands) {
-		const normalizedName = command.name.toLowerCase();
-		if (localCommandNames.has(normalizedName)) {
-			throw new Error(
-				`Plugin Command '/${command.name}' is registered more than once.`
-			);
-		}
-		if (commandNames.has(normalizedName)) {
-			throw new Error(
-				`Plugin Command '/${command.name}' collides with an active command.`
-			);
-		}
-		localCommandNames.add(normalizedName);
-	}
-	for (const tool of tools) {
-		toolNames.add(tool.modelName ?? `plugin_${draft.id}_${tool.name}`);
-	}
-	for (const command of commands) {
-		commandNames.add(command.name.toLowerCase());
-	}
-	const registeredTools: PluginToolDescriptor[] = tools.map((tool) =>
-		Object.freeze({
-			action: `plugin:${draft.id}:${tool.name}`,
-			description: tool.description,
-			...omitUndefined({ executionMode: tool.executionMode }),
-			...(tool.exclusiveInBatch === true ? { exclusiveInBatch: true } : {}),
-			handler: tool.handler,
-			inputSchema: tool.inputSchema,
-			localName: tool.name,
-			name: tool.modelName ?? `plugin_${draft.id}_${tool.name}`,
-			...omitUndefined({
-				ownsRowShell: tool.ownsRowShell,
-				renderCall: tool.renderCall,
-				renderResult: tool.renderResult,
-			}),
-			pluginId: draft.id,
-			sourcePath: draft.sourcePath,
-		})
-	);
-	const registeredCommands: PluginCommandDescriptor[] = commands.map(
-		(command) =>
-			Object.freeze({
-				description: command.description,
-				...(command.handler === undefined ? {} : { handler: command.handler }),
-				name: command.name,
-				...(command.statusPanelId === undefined
-					? {}
-					: { statusPanelId: command.statusPanelId }),
-				pluginId: draft.id,
-				sourcePath: draft.sourcePath,
-				value: `/${command.name}`,
-			})
-	);
 	const sourceIdentity = pluginSourceIdentity(draft.sourcePath);
+	draft.registrationScope.publish();
 	const registeredProviders: PluginProviderDescriptor[] = [
 		...draft.providers.values(),
 	].map((provider) =>
@@ -871,7 +730,7 @@ const loadedPluginFromDraft = (
 	);
 	return Object.freeze({
 		agents: Object.freeze([...draft.agents.values()]),
-		commands: Object.freeze(registeredCommands),
+		commands: Object.freeze(registrations.commands(draft.id)),
 		entryRenderers: Object.freeze([...draft.entryRenderers]),
 		markdownTransformer: draft.markdownTransformer,
 		messageRenderers: Object.freeze([...draft.messageRenderers]),
@@ -900,7 +759,7 @@ const loadedPluginFromDraft = (
 		onSessionStart: draft.onSessionStart,
 		onShutdown: draft.onShutdown,
 		sourcePath: draft.sourcePath,
-		tools: Object.freeze(registeredTools),
+		tools: Object.freeze(registrations.tools(draft.id)),
 		workspace: draft.workspace,
 		...omitUndefined({ sessionStateVersion: draft.sessionStateVersion }),
 	});
@@ -1294,13 +1153,11 @@ type PluginCandidatePlan = Readonly<{
 }>;
 
 type PluginLoadState = Readonly<{
-	commandNames: Set<string>;
-	customCommandNames: Set<string>;
 	diagnostics: PluginDiagnostic[];
 	disabledPluginIds: Set<string>;
 	loadedPlugins: LoadedPlugin[];
 	pluginSources: Map<string, string>;
-	toolNames: Set<string>;
+	registrations: PluginRegistrations;
 }>;
 
 type PluginFactoryResult = Readonly<{
@@ -1453,15 +1310,14 @@ const runPluginFactory = async (
 				setDraft,
 				() => registrationOpen,
 				state.diagnostics,
-				state.toolNames,
-				state.commandNames,
-				state.customCommandNames,
+				state.registrations,
 				promptSelectionBridge
 			),
 			context
 		);
 		return { draft, succeeded: true };
 	} catch (error) {
+		draft?.registrationScope.discard();
 		addDiagnostic(
 			state.diagnostics,
 			`Plugin factory failed: ${messageFor(error)}`,
@@ -1522,8 +1378,7 @@ const publishPluginDraft = async (
 	try {
 		const loaded = loadedPluginFromDraft(
 			draft,
-			state.toolNames,
-			state.commandNames,
+			state.registrations,
 			candidate.sourceScope
 		);
 		state.pluginSources.set(loaded.id, candidate.path);
@@ -1545,13 +1400,17 @@ export const loadPlugins = async (
 	const diagnostics: PluginDiagnostic[] = [];
 	const plan = await createCandidatePlan(input, diagnostics);
 	const state: PluginLoadState = {
-		commandNames: new Set(plan.reservedCommandNames),
-		customCommandNames: new Set(plan.customCommandNames),
 		diagnostics,
 		disabledPluginIds: plan.disabledPluginIds,
 		loadedPlugins: [],
 		pluginSources: new Map(),
-		toolNames: new Set<string>(RESERVED_TOOL_NAMES),
+		registrations: createPluginRegistrations({
+			customCommandNames: plan.customCommandNames,
+			report: (owner, message, severity) =>
+				addDiagnostic(diagnostics, message, owner.sourcePath, severity),
+			reservedCommandNames: plan.reservedCommandNames,
+			reservedToolNames: RESERVED_TOOL_NAMES,
+		}),
 	};
 
 	const createRuntime = () =>
@@ -1559,8 +1418,9 @@ export const loadPlugins = async (
 			state.loadedPlugins,
 			diagnostics,
 			plan.reservedCommandNames,
-			[...RESERVED_TOOL_NAMES],
-			promptSelectionBridge
+			RESERVED_TOOL_NAMES,
+			promptSelectionBridge,
+			plan.customCommandNames
 		);
 	try {
 		for (const unresolvedCandidate of plan.candidates) {
@@ -1590,7 +1450,12 @@ export const loadPlugins = async (
 				state,
 				promptSelectionBridge
 			);
-			await publishPluginDraft(candidate, factoryResult, state);
+			try {
+				await publishPluginDraft(candidate, factoryResult, state);
+			} finally {
+				// Closes the scope of a Plugin that was refused, such as a duplicate.
+				factoryResult.draft?.registrationScope.discard();
+			}
 		}
 	} catch (error) {
 		await createRuntime().shutdown();

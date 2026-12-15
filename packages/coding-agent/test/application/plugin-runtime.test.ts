@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { fromPartial } from "@total-typescript/shoehorn";
+import { omitUndefined } from "@wincode/utils";
 import { z } from "zod";
 import type { PluginUI } from "@/modules/plugins/public";
 import {
@@ -249,6 +250,78 @@ test("a failed later Session registration keeps earlier tools available for that
 		expect(runtime.diagnostics).toHaveLength(1);
 		await runtime.stopSession(sessionContext);
 		expect(shutdownCalled).toBe(true);
+	} finally {
+		await runtime.shutdown();
+	}
+});
+
+/** Two Plugins may use the same local Tool name because their public names differ. */
+const searchTool = (pluginId: string) => ({
+	description: `${pluginId} search.`,
+	handler: () => ({ output: pluginId, type: "success" as const }),
+	inputSchema: z.object({}),
+	name: "search",
+});
+
+test("unregistering a Session tool leaves another Plugin's same-named tool available", async () => {
+	const owner = (
+		id: string,
+		onSessionStart?: LoadedPlugin["onSessionStart"]
+	): LoadedPlugin => ({
+		commands: [],
+		id,
+		...omitUndefined({ onSessionStart }),
+		sourcePath: `/plugins/${id}.ts`,
+		tools: [
+			{
+				...searchTool(id),
+				localName: "search",
+				name: `plugin_${id}_search`,
+				pluginId: id,
+				sourcePath: `/plugins/${id}.ts`,
+			},
+		],
+		workspace,
+	});
+	const runtime = createPluginRuntime(
+		[
+			owner("masking", (_context, api) => api.unregisterTool("search")),
+			owner("unrelated"),
+		],
+		[]
+	);
+
+	try {
+		await runtime.startSession({ sessionId: "mask-session", workspace });
+
+		expect(
+			runtime.getToolDescriptors("mask-session").map(({ name }) => name)
+		).toEqual(["plugin_unrelated_search"]);
+	} finally {
+		await runtime.shutdown();
+	}
+});
+
+test("Session tools with the same local name do not replace each other across Plugins", async () => {
+	const registering = (id: string): LoadedPlugin => ({
+		commands: [],
+		id,
+		onSessionStart: (_context, api) => api.registerTool(searchTool(id)),
+		sourcePath: `/plugins/${id}.ts`,
+		tools: [],
+		workspace,
+	});
+	const runtime = createPluginRuntime(
+		[registering("first"), registering("second")],
+		[]
+	);
+
+	try {
+		await runtime.startSession({ sessionId: "overlap-session", workspace });
+
+		expect(
+			runtime.getToolDescriptors("overlap-session").map(({ name }) => name)
+		).toEqual(["plugin_first_search", "plugin_second_search"]);
 	} finally {
 		await runtime.shutdown();
 	}

@@ -28,3 +28,30 @@ export type PluginCommand = Readonly<{
 	name: string;
 	statusPanelId?: string;
 }>;
+
+/** A published Plugin Tool. `localName` is unique within its Plugin; `name` is what the Agent sees. */
+export type PluginToolDescriptor = Readonly<{
+	description: string;
+	exclusiveInBatch?: true;
+	executionMode?: PluginTool["executionMode"];
+	handler: PluginTool["handler"];
+	inputSchema: PluginTool["inputSchema"];
+	localName: string;
+	name: string;
+	ownsRowShell?: boolean;
+	renderCall?: PluginTool["renderCall"];
+	renderResult?: PluginTool["renderResult"];
+	pluginId: string;
+	sourcePath: string;
+}>;
+
+export type PluginCommandDescriptor = Readonly<{
+	description: string;
+	getArgumentCompletions?: PluginCommandArgumentCompletion;
+	handler?: PluginCommandHandler;
+	name: string;
+	statusPanelId?: string;
+	pluginId: string;
+	sourcePath: string;
+	value: string;
+}>;

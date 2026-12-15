@@ -1039,6 +1039,35 @@ export default (api) => {
 	await runtime.shutdown();
 });
 
+test("a Plugin Command registered by a factory offers its argument completions", async () => {
+	const runtime = await loadPlugins({
+		bundledPlugins: [
+			{
+				factory: (api) => {
+					api.definePlugin({ id: "completing" }).registerCommand({
+						description: "Open a project.",
+						getArgumentCompletions: () => [{ label: "Alpha", value: "alpha" }],
+						handler: () => "opened",
+						name: "open_project",
+					});
+				},
+				id: "completing",
+			},
+		],
+		cliPaths: [],
+		config: createConfigRuntime(workspace, configRoot),
+	});
+
+	try {
+		const command = runtime
+			.getCommands()
+			.find(({ name }) => name === "open_project");
+		expect(command?.getArgumentCompletions).toBeFunction();
+	} finally {
+		await runtime.shutdown();
+	}
+});
+
 test("built-in and Custom Command names win over colliding Plugin Commands", async () => {
 	const collisionWorkspace = path.join(
 		installedRoot,
@@ -1119,6 +1148,80 @@ test("built-in and Custom Command names win over colliding Plugin Commands", asy
 		])
 	);
 	await runtime.shutdown();
+});
+
+test("a Plugin whose factory failed cannot keep registering afterwards", async () => {
+	let registerLate: (() => void) | undefined;
+	const runtime = await loadPlugins({
+		bundledPlugins: [
+			{
+				factory: (api) => {
+					const plugin = api.definePlugin({ id: "failed_factory" });
+					registerLate = () => plugin.unregisterTool("late");
+					throw new Error("fixture failure");
+				},
+				id: "failed_factory",
+			},
+		],
+		cliPaths: [],
+		config: createConfigRuntime(workspace, configRoot),
+	});
+
+	try {
+		expect(registerLate).toThrow("Plugin registration is closed.");
+	} finally {
+		await runtime.shutdown();
+	}
+});
+
+test("a Session command colliding with a Custom Command is skipped without failing the hook", async () => {
+	const skipWorkspace = path.join(installedRoot, "session-command-skip");
+	await Bun.write(
+		path.join(skipWorkspace, ".wincode", "commands", "deploy.md"),
+		"---\ndescription: User command\n---\nDeploy."
+	);
+	const runtime = await loadPlugins({
+		bundledPlugins: [
+			{
+				factory: (api) => {
+					api
+						.definePlugin({ id: "session_commands" })
+						.onSessionStart((_context, scope) => {
+							for (const name of ["deploy", "after_deploy"]) {
+								scope.registerCommand({
+									description: name,
+									handler: () => name,
+									name,
+								});
+							}
+						});
+				},
+				id: "session_commands",
+			},
+		],
+		cliPaths: [],
+		config: createConfigRuntime(skipWorkspace, configRoot),
+	});
+
+	try {
+		await runtime.startSession({
+			sessionId: "skip-session",
+			workspace: skipWorkspace,
+		});
+
+		expect(runtime.getCommands("skip-session").map(({ name }) => name)).toEqual(
+			["after_deploy"]
+		);
+		expect(runtime.diagnostics).toEqual([
+			expect.objectContaining({
+				message: expect.stringContaining(
+					"skipped because a custom command uses the same name"
+				),
+			}),
+		]);
+	} finally {
+		await runtime.shutdown();
+	}
 });
 
 test("RPC Mode returns Plugin Tool results through JSON-RPC without polluting stdout", async () => {
@@ -1448,7 +1551,7 @@ test("duplicate model-visible names within one Plugin fail before tools are publ
 			expect.arrayContaining([
 				expect.objectContaining({
 					message: expect.stringContaining(
-						"model-visible name 'shared_model_name' is registered more than once"
+						"Tool name 'shared_model_name' is already registered by local Tool 'first'"
 					),
 					sourcePath: duplicateNamePath,
 				}),

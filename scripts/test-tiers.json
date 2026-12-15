@@ -44,6 +44,7 @@
     "packages/coding-agent/test/application/interactive-trust-handoff.test.tsx": "core",
     "packages/coding-agent/test/application/opentui-frame.test.ts": "core",
     "packages/coding-agent/test/application/plugin-prompt-selection.test.ts": "core",
+    "packages/coding-agent/test/application/plugin-registration-scopes.test.ts": "core",
     "packages/coding-agent/test/application/plugin-registry.test.ts": "core",
     "packages/coding-agent/test/application/plugin-runtime.test.ts": "core",
     "packages/coding-agent/test/application/plugin-tools.test.ts": "core",

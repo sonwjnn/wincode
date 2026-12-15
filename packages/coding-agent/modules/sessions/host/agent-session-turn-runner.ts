@@ -15,10 +15,8 @@ import type {
 import { omitUndefined } from "@wincode/utils";
 import { resolveAgentToolResourceLimits } from "@/modules/agents/registry";
 import type { TurnToolPluginContext } from "@/modules/application/plugins/turn-context";
-import type {
-	PluginRuntime,
-	PluginToolDescriptor,
-} from "@/modules/plugins/runtime";
+import type { PluginRuntime } from "@/modules/plugins/runtime";
+import type { PluginToolDescriptor } from "@/modules/plugins/types";
 import type { SessionCacheWarming } from "@/modules/prompt-cache/cache-warming";
 import { resolveConfiguredPromptCacheControls } from "@/modules/prompt-cache/policy";
 import { prepareAgentTurnPrompt } from "@/modules/prompt-composition/composer";

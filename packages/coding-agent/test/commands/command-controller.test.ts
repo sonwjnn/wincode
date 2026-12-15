@@ -5,7 +5,7 @@ import {
 } from "@/modules/commands/command-controller";
 import type { CustomCommandSpec } from "@/modules/commands/custom/types";
 import type { PluginAutocompleteItem } from "@/modules/plugins/public";
-import type { PluginCommandDescriptor } from "@/modules/plugins/runtime";
+import type { PluginCommandDescriptor } from "@/modules/plugins/types";
 import type { Skill } from "@/modules/skills";
 
 const REVIEW_SKILL: Skill = {

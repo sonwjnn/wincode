@@ -513,6 +513,12 @@ The set of tools exposed to an Agent for a turn. Selection determines which tool
 **Plugin Tool**:
 An Agent-callable operation supplied by a built-in or file-loaded Plugin. Registration makes it eligible for selection in an Agent Turn; file-loaded Plugin code runs with Wincode's process privileges. _Avoid_: Plugin Command, Plugin Resource
 
+**Registration Scope**:
+The lifetime in which a Plugin Tool or Plugin Command registration applies: factory, Session, or Agent Turn. A narrower scope overrides a wider one for the same Plugin. _Avoid_: registration phase, layer
+
+**Tool Mask**:
+A Plugin's withdrawal of its own Plugin Tool within one Registration Scope. The tool remains registered in wider scopes, and its name still belongs to that Plugin. _Avoid_: tool deletion, tool denial
+
 **Coding Tool Catalog**:
 The set of coding tools the application knows how to describe and execute.
 Agent configuration selects which catalog tools are exposed for a turn. _Avoid_:
