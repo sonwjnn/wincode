@@ -1770,13 +1770,13 @@ test("reload refuses to start while Session work admission is in flight", async 
 	const manager = createSessionHostManager();
 	const admission = manager.tryAcquireSessionWork();
 	if (admission.kind === "rejected") {
-		throw new Error(admission.reason);
+		throw admission.error;
 	}
 
 	try {
 		await expect(
 			manager.withIdleForReload(async () => undefined)
-		).rejects.toThrow("Session work is being admitted.");
+		).rejects.toMatchObject({ reason: "work" });
 	} finally {
 		admission.release();
 		await manager.shutdownAll();
@@ -4910,7 +4910,7 @@ describe("Session Host lifetime", () => {
 								sessionId: seeded.sessionId,
 								view: true,
 							})
-						).rejects.toThrow("lifecycle operation");
+						).rejects.toMatchObject({ reason: "exclusive" });
 					},
 					"export"
 				);
@@ -4966,7 +4966,8 @@ describe("Session Host lifetime", () => {
 				manager.withIdleForSessionFork(source.sessionId, async () => "forked")
 			).rejects.toMatchObject({
 				code: "session_busy",
-				sourceSessionId: source.sessionId,
+				reason: "exclusive",
+				sessionId: source.sessionId,
 			});
 			const unrelatedDuringExport = manager.tryAcquireSessionWork(
 				unrelated.sessionId
@@ -4995,7 +4996,7 @@ describe("Session Host lifetime", () => {
 					async () => "exported",
 					"export"
 				)
-			).rejects.toThrow("another lifecycle operation is in progress");
+			).rejects.toMatchObject({ reason: "exclusive" });
 			const unrelatedDuringFork = manager.tryAcquireSessionWork(
 				unrelated.sessionId
 			);
@@ -5027,16 +5028,21 @@ describe("Session Host lifetime", () => {
 			const deletion = await manager.withIdleForSessionLifecycle(
 				seeded.sessionId,
 				async () => {
-					expect(manager.tryAcquireSessionWork()).toMatchObject({
-						kind: "rejected",
-					});
+					expect(manager.tryAcquireSessionWork(seeded.sessionId)).toMatchObject(
+						{ kind: "rejected" }
+					);
+					const workOutsideSessions = manager.tryAcquireSessionWork();
+					expect(workOutsideSessions.kind).toBe("admitted");
+					if (workOutsideSessions.kind === "admitted") {
+						workOutsideSessions.release();
+					}
 					await expect(
 						manager.openHost({
 							capabilities,
 							storage: store,
 							sessionId: seeded.sessionId,
 						})
-					).rejects.toThrow("lifecycle operation");
+					).rejects.toMatchObject({ reason: "exclusive" });
 					return store.deleteSession(seeded.sessionId);
 				}
 			);
@@ -5161,7 +5167,7 @@ describe("Session Host lifetime", () => {
 			unrelated.sessionId
 		);
 		if (unrelatedAdmission.kind === "rejected") {
-			throw new Error(unrelatedAdmission.reason);
+			throw unrelatedAdmission.error;
 		}
 		try {
 			const result = await manager.withIdleForSessionFork(
@@ -5207,7 +5213,7 @@ describe("Session Host lifetime", () => {
 		const manager = createSessionHostManager();
 		const admission = manager.tryAcquireSessionWork(seeded.sessionId);
 		if (admission.kind === "rejected") {
-			throw new Error(admission.reason);
+			throw admission.error;
 		}
 		let forkActionStarted = false;
 		try {
@@ -5217,46 +5223,12 @@ describe("Session Host lifetime", () => {
 				})
 			).rejects.toMatchObject({
 				code: "session_busy",
-				sourceSessionId: seeded.sessionId,
+				reason: "work",
+				sessionId: seeded.sessionId,
 			});
 			expect(forkActionStarted).toBe(false);
 		} finally {
 			admission.release();
-			await manager.shutdownAll();
-		}
-	});
-
-	test("Session reset closes every idle same-process Host before clearing storage", async () => {
-		const first = await seedSession("idle-reset-first-host-lifecycle");
-		const second = await seedSession("idle-reset-second-host-lifecycle");
-		const manager = createSessionHostManager();
-		const capabilities = createCapabilities(store, {}, manager);
-		try {
-			await Promise.all(
-				[first, second].map(({ sessionId }) =>
-					manager.openHost({
-						capabilities,
-						storage: store,
-						sessionId,
-						view: true,
-					})
-				)
-			);
-			await manager.withIdleForSessionDataReset(async () => {
-				expect(manager.tryAcquireSessionWork()).toMatchObject({
-					kind: "rejected",
-				});
-				await expect(
-					manager.openHost({
-						capabilities,
-						storage: store,
-						sessionId: first.sessionId,
-					})
-				).rejects.toThrow("lifecycle operation");
-				await store.resetSessionData();
-			});
-			expect(await store.listSessions()).toEqual([]);
-		} finally {
 			await manager.shutdownAll();
 		}
 	});

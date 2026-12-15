@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { dispatch } from "@/modules/application/dispatch";
 import { runSessionsCli } from "@/modules/application/sessions-cli";
-import { SessionForkBusyError } from "@/modules/sessions/host/session-host-manager";
+import { SessionHostBusyError } from "@/modules/sessions/host/session-host-busy-error";
 import type { SessionHost } from "@/modules/sessions/host/types";
 import type {
 	SessionBundleExportResult,
@@ -498,10 +498,7 @@ test("Sessions fork preserves session_busy when Host admission refuses the sourc
 		{
 			storage: store,
 			withForkGate: async () => {
-				throw new SessionForkBusyError(
-					sourceSessionId,
-					"Cannot fork a Session while its Host is busy."
-				);
+				throw new SessionHostBusyError("fork", "active", sourceSessionId);
 			},
 		}
 	);

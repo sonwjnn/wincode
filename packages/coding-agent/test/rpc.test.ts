@@ -40,10 +40,8 @@ import {
 	RpcOutputOverflowError,
 	type RpcSessionState,
 } from "../modules/application/rpc/types";
-import {
-	createSessionHostManager,
-	SessionForkBusyError,
-} from "../modules/sessions/host/session-host-manager";
+import { SessionHostBusyError } from "../modules/sessions/host/session-host-busy-error";
+import { createSessionHostManager } from "../modules/sessions/host/session-host-manager";
 import type { SessionCapabilities } from "../modules/sessions/host/session-rpc";
 import type {
 	SessionHost,
@@ -357,10 +355,7 @@ test("RPC fork dispatch validates identifiers and runs against an idle source Se
 		async (requestedSourceId, operation) => {
 			idleSources.push(requestedSourceId);
 			if (requestedSourceId === busySessionId) {
-				throw new SessionForkBusyError(
-					busySessionId,
-					"Cannot fork a Session while its Host is busy."
-				);
+				throw new SessionHostBusyError("fork", "active", busySessionId);
 			}
 			return operation(
 				requestedSourceId === sourceSessionId ? forkHost : undefined

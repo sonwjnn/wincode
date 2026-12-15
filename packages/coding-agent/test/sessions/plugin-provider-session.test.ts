@@ -454,7 +454,7 @@ test("Interactive Session connects and sends through the owner-scoped Plugin Pro
 				toast: { show: ({ message }) => (toastMessage = message) },
 				lifecycle: createInteractiveRuntimeLifecycle(),
 			})
-		).rejects.toThrow("Session work is running");
+		).rejects.toMatchObject({ reason: "active" });
 		expect(getInteractiveRuntimeContext().pluginRuntime).toBe(runtimeA);
 		expect(
 			hostCollection.getPluginProviderRegistrations()[0]?.sourceIdentity
