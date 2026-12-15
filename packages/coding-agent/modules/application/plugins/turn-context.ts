@@ -1,9 +1,7 @@
 import type { AgentId, AgentTurnId } from "@wincode/agent-core";
 import type { ThinkingLevel } from "@wincode/ai";
-import type {
-	PluginRuntime,
-	PluginToolDescriptor,
-} from "@/modules/plugins/runtime";
+import type { PluginRuntime } from "@/modules/plugins/runtime";
+import type { PluginToolDescriptor } from "@/modules/plugins/types";
 import type { ProviderModelSelection } from "@/modules/providers/provider-model-selection";
 import type {
 	SessionSdkCapabilityCeiling,

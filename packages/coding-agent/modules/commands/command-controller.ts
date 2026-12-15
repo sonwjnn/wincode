@@ -2,7 +2,7 @@ import type { ProviderModel } from "@wincode/ai";
 import { omitUndefined } from "@wincode/utils";
 import type { CustomCommandSpec } from "@/modules/commands/custom/types";
 import type { PluginAutocompleteItem } from "@/modules/plugins/public";
-import type { PluginCommandDescriptor } from "@/modules/plugins/runtime";
+import type { PluginCommandDescriptor } from "@/modules/plugins/types";
 import type { InteractiveProviderController } from "@/modules/providers/interactive-provider-controller";
 import type { ProviderModelSelection } from "@/modules/providers/provider-model-selection";
 import type { Skill, SkillContext } from "@/modules/skills";

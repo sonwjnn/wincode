@@ -1,9 +1,4 @@
-import {
-	getErrorMessage,
-	isNonEmptyString,
-	logger,
-	omitUndefined,
-} from "@wincode/utils";
+import { getErrorMessage, logger, omitUndefined } from "@wincode/utils";
 import { isValidSessionLogIdentifier } from "../sessions/session-log-identifiers";
 import {
 	copyPluginSessionHistoryPayload,
@@ -32,11 +27,8 @@ import type {
 	PluginBeforeCompactionResult,
 	PluginBeforeSessionHistoryNavigationContext,
 	PluginBeforeSessionHistoryNavigationHook,
-	PluginCommandArgumentCompletion,
 	PluginCommandContext,
-	PluginCommandHandler,
 	PluginCommandInputContext,
-	PluginCommandRegistration,
 	PluginCompactionCompletedContext,
 	PluginCompactionCompletedHook,
 	PluginCompactionCompletedInputContext,
@@ -45,7 +37,6 @@ import type {
 	PluginCompactionFailedInputContext,
 	PluginCompactionInputContext,
 	PluginEntryRenderer,
-	PluginInputSchema,
 	PluginJsonValue,
 	PluginMarkdownMessageType,
 	PluginMarkdownTransformer,
@@ -55,7 +46,6 @@ import type {
 	PluginProcessContext,
 	PluginProcessStartHook,
 	PluginProviderRegistration,
-	PluginRegistrationAPI,
 	PluginSessionContext,
 	PluginSessionHistory,
 	PluginSessionHistoryNavigatedHook,
@@ -69,8 +59,6 @@ import type {
 	PluginShutdownHook,
 	PluginStatusPanelActionContext,
 	PluginStatusPanelRegistration,
-	PluginToolRegistration,
-	PluginToolRegistrationAPI,
 	PluginToolRenderer,
 	PluginUI,
 	PluginUIContext,
@@ -85,8 +73,13 @@ import {
 	PluginSessionStateVersionError,
 	PluginSessionStateWriteError,
 } from "./public";
-import { validatePluginCommand, validatePluginTool } from "./registration";
-import type { PluginCommand, PluginTool } from "./types";
+import {
+	createPluginRegistrations,
+	PluginRegistrationError,
+	type PluginRegistrationOwner,
+	type PluginTurnRegistrations,
+} from "./registration-scopes";
+import type { PluginCommandDescriptor, PluginToolDescriptor } from "./types";
 import { unsupportedPluginUI } from "./ui/plugin-ui-default";
 import type {
 	PluginUIHandle,
@@ -102,21 +95,6 @@ export type PluginDiagnostic = Readonly<{
 }>;
 
 export type PluginProviderSourceScope = "explicit" | "global" | "project";
-
-export type PluginToolDescriptor = Readonly<{
-	description: string;
-	exclusiveInBatch?: true;
-	executionMode?: PluginTool["executionMode"];
-	handler: PluginTool["handler"];
-	inputSchema: PluginTool["inputSchema"];
-	localName: string;
-	name: string;
-	ownsRowShell?: boolean;
-	renderCall?: PluginTool["renderCall"];
-	renderResult?: PluginTool["renderResult"];
-	pluginId: string;
-	sourcePath: string;
-}>;
 
 export type PluginToolPresentationDescriptor = Readonly<
 	Pick<
@@ -134,17 +112,6 @@ export type PluginToolPresentationDescriptor = Readonly<
 export type PluginResourceDescriptor = Readonly<{
 	name: string;
 	value: unknown;
-}>;
-
-export type PluginCommandDescriptor = Readonly<{
-	description: string;
-	getArgumentCompletions?: PluginCommandArgumentCompletion;
-	handler?: PluginCommandHandler;
-	name: string;
-	statusPanelId?: string;
-	pluginId: string;
-	sourcePath: string;
-	value: string;
 }>;
 
 export type PluginStatusPanelDescriptor = PluginStatusPanelRegistration &
@@ -342,19 +309,11 @@ export type PluginRuntime = Readonly<{
 	stopSession: (context: PluginSessionContext) => Promise<void>;
 }>;
 
-type MutablePluginScope = {
-	commands: Map<string, PluginCommandDescriptor>;
-	maskedTools: Set<string>;
-	tools: Map<string, PluginToolDescriptor>;
-};
-
 type SessionPluginState = {
-	commands: Map<string, PluginCommandDescriptor>;
 	context: PluginSessionContext;
 	closed: boolean;
 	disabled: Set<string>;
 	generation: number;
-	maskedTools: Set<string>;
 	persistence?: PluginSessionStatePersistence;
 	historyPersistence?: PluginSessionHistoryPersistence;
 	started: Set<string>;
@@ -362,7 +321,6 @@ type SessionPluginState = {
 	storageError?: Error;
 	stopPromise?: Promise<void>;
 	toolPresentationDescriptors: Map<string, PluginToolPresentationDescriptor>;
-	tools: Map<string, PluginToolDescriptor>;
 };
 
 type PluginUIHostRegistration = Readonly<{
@@ -383,45 +341,8 @@ type PluginUIPromptSpan = {
 	count: number;
 };
 
-class PluginRegistrationError extends Error {
-	constructor(message: string) {
-		super(message);
-		this.name = "PluginRegistrationError";
-	}
-}
-
 const commandFailure = (name: string): Error =>
 	new Error(`Plugin command "/${name}" failed.`);
-
-const toolNameFor = (pluginId: string, localName: string): string =>
-	`plugin_${pluginId}_${localName}`;
-
-const commandKey = (name: string): string => name.toLowerCase();
-
-/** Local Tool names are unique only within one Plugin. */
-const sessionToolKey = (pluginId: string, localName: string): string =>
-	JSON.stringify([pluginId, localName]);
-
-const descriptorForTool = (
-	plugin: LoadedPlugin,
-	tool: PluginTool
-): PluginToolDescriptor =>
-	Object.freeze({
-		description: tool.description,
-		...omitUndefined({ executionMode: tool.executionMode }),
-		...(tool.exclusiveInBatch === true ? { exclusiveInBatch: true } : {}),
-		handler: tool.handler,
-		inputSchema: tool.inputSchema,
-		localName: tool.name,
-		name: tool.modelName ?? toolNameFor(plugin.id, tool.name),
-		...omitUndefined({
-			ownsRowShell: tool.ownsRowShell,
-			renderCall: tool.renderCall,
-			renderResult: tool.renderResult,
-		}),
-		pluginId: plugin.id,
-		sourcePath: plugin.sourcePath,
-	});
 
 const presentationDescriptorForTool = (
 	tool: PluginToolDescriptor
@@ -438,23 +359,6 @@ const presentationDescriptorForTool = (
 		sourcePath: tool.sourcePath,
 	});
 
-const descriptorForCommand = (
-	plugin: LoadedPlugin,
-	command: PluginCommand
-): PluginCommandDescriptor =>
-	Object.freeze({
-		description: command.description,
-		...omitUndefined({
-			getArgumentCompletions: command.getArgumentCompletions,
-		}),
-		...omitUndefined({ handler: command.handler }),
-		name: command.name,
-		...omitUndefined({ statusPanelId: command.statusPanelId }),
-		pluginId: plugin.id,
-		sourcePath: plugin.sourcePath,
-		value: `/${command.name}`,
-	});
-
 const logPluginFailure = async (
 	message: string,
 	plugin: LoadedPlugin,
@@ -469,13 +373,14 @@ const logPluginFailure = async (
 	});
 };
 
-/** Owns immutable factory registrations and replaceable scoped registrations. */
+/** Runs Plugin hooks and owns the process and Session lifecycle of loaded Plugins. */
 export const createPluginRuntime = (
 	plugins: readonly LoadedPlugin[],
 	initialDiagnostics: readonly PluginDiagnostic[],
 	reservedCommandNames: readonly string[] = [],
 	reservedToolNames: readonly string[] = [],
-	promptSelectionBridge: PluginPromptSelectionBridge = createPluginPromptSelectionBridge()
+	promptSelectionBridge: PluginPromptSelectionBridge = createPluginPromptSelectionBridge(),
+	customCommandNames: readonly string[] = []
 ): PluginRuntime => {
 	const diagnostics = [...initialDiagnostics];
 	const disabledPlugins = new Set<string>();
@@ -590,14 +495,15 @@ export const createPluginRuntime = (
 			}
 		}
 	};
-	const reservedCommands = new Set(reservedCommandNames.map(commandKey));
-	const reservedTools = new Set(reservedToolNames);
 	let shutdownPromise: Promise<void> | undefined;
 	let startPromise: Promise<readonly PluginDiagnostic[]> | undefined;
 	const processStartAttemptedPlugins = new Set<string>();
 	let processStarted = false;
 
-	const addDiagnostic = (plugin: LoadedPlugin, message: string): void => {
+	const addDiagnostic = (
+		plugin: PluginRegistrationOwner,
+		message: string
+	): void => {
 		diagnostics.push({ message, sourcePath: plugin.sourcePath });
 		void logger.warn("Plugin registration diagnostic", {
 			message,
@@ -606,6 +512,20 @@ export const createPluginRuntime = (
 			sourcePath: plugin.sourcePath,
 		});
 	};
+	const isPluginEnabled = (pluginId: string, sessionId?: string): boolean =>
+		!disabledPlugins.has(pluginId) &&
+		(sessionId === undefined ||
+			!sessionStates.get(sessionId)?.disabled.has(pluginId));
+	const registrations = createPluginRegistrations({
+		customCommandNames,
+		isEnabled: isPluginEnabled,
+		report: addDiagnostic,
+		reservedCommandNames,
+		reservedToolNames,
+	});
+	for (const plugin of plugins) {
+		registrations.adopt(plugin);
+	}
 	const reportUIPromptHookFailure = (
 		plugin: LoadedPlugin,
 		operation: "prompt-start" | "prompt-end",
@@ -839,10 +759,7 @@ export const createPluginRuntime = (
 	const isEnabledForSession = (
 		plugin: LoadedPlugin,
 		sessionId?: string
-	): boolean =>
-		!disabledPlugins.has(plugin.id) &&
-		(sessionId === undefined ||
-			!sessionStates.get(sessionId)?.disabled.has(plugin.id));
+	): boolean => isPluginEnabled(plugin.id, sessionId);
 	const activeRenderersForSession = <Renderer>(
 		renderers: readonly PluginRendererContribution<Renderer>[],
 		sessionId?: string
@@ -1011,153 +928,6 @@ export const createPluginRuntime = (
 				unsubscribe();
 			}
 		});
-	};
-	const commandsForPlugin = (
-		plugin: LoadedPlugin,
-		sessionId?: string
-	): readonly PluginCommandDescriptor[] => {
-		const commands = new Map(
-			plugin.commands.map((command) => [commandKey(command.name), command])
-		);
-		const session =
-			sessionId === undefined ? undefined : sessionStates.get(sessionId);
-		if (session !== undefined && !session.disabled.has(plugin.id)) {
-			for (const command of session.commands.values()) {
-				if (command.pluginId === plugin.id) {
-					commands.set(commandKey(command.name), command);
-				}
-			}
-		}
-		return [...commands.values()];
-	};
-	const allCommands = (
-		sessionId?: string
-	): readonly PluginCommandDescriptor[] =>
-		plugins
-			.filter((plugin) => isEnabledForSession(plugin, sessionId))
-			.flatMap((plugin) => commandsForPlugin(plugin, sessionId));
-	const createScopeApi = (
-		plugin: LoadedPlugin,
-		scope: MutablePluginScope,
-		options: Readonly<{
-			commandsAllowed: boolean;
-			sessionId?: string;
-			turnToolOwners?: Map<string, string>;
-		}>
-	): PluginToolRegistrationAPI | PluginRegistrationAPI => {
-		const registerTool = <Schema extends PluginInputSchema>(
-			candidate: PluginToolRegistration<Schema>
-		): void => {
-			try {
-				const tool = validatePluginTool(candidate);
-				const modelName = tool.modelName ?? toolNameFor(plugin.id, tool.name);
-				const owner =
-					options.turnToolOwners?.get(modelName) ??
-					findToolOwner(modelName, options.sessionId);
-				if (
-					reservedTools.has(modelName) ||
-					(owner !== undefined && owner !== plugin.id)
-				) {
-					throw new Error(
-						`Plugin Tool name '${modelName}' is owned by another capability.`
-					);
-				}
-				const duplicate = [
-					...scope.tools.values(),
-					...pluginToolsForSession(plugin, options.sessionId ?? ""),
-				].find(
-					(existing) =>
-						existing.name === modelName && existing.localName !== tool.name
-				);
-				if (duplicate !== undefined) {
-					throw new Error(
-						`Plugin Tool name '${modelName}' is already registered by local Tool '${duplicate.localName}' in this Plugin.`
-					);
-				}
-				scope.tools.set(tool.name, descriptorForTool(plugin, tool));
-				scope.maskedTools.delete(tool.name);
-			} catch (error) {
-				const message = getErrorMessage(error, String(error));
-				addDiagnostic(plugin, message);
-				throw new PluginRegistrationError(message);
-			}
-		};
-		const unregisterTool = (name: string): void => {
-			if (!isNonEmptyString(name)) {
-				const message = "Plugin Tool name must be a non-empty string.";
-				addDiagnostic(plugin, message);
-				throw new PluginRegistrationError(message);
-			}
-			scope.tools.delete(name);
-			scope.maskedTools.add(name);
-		};
-		if (!options.commandsAllowed) {
-			return Object.freeze({ registerTool, unregisterTool });
-		}
-		const registerCommand = (candidate: PluginCommandRegistration): void => {
-			try {
-				const command = validatePluginCommand(candidate);
-				const key = commandKey(command.name);
-				if (reservedCommands.has(key)) {
-					throw new Error(
-						`Plugin Command '/${command.name}' collides with an active command.`
-					);
-				}
-				const collision = allCommands(options.sessionId).find(
-					(existing) =>
-						commandKey(existing.name) === key && existing.pluginId !== plugin.id
-				);
-				if (collision !== undefined) {
-					throw new Error(
-						`Plugin Command '/${command.name}' is owned by Plugin '${collision.pluginId}'.`
-					);
-				}
-				scope.commands.set(key, descriptorForCommand(plugin, command));
-			} catch (error) {
-				const message = getErrorMessage(error, String(error));
-				addDiagnostic(plugin, message);
-				throw new PluginRegistrationError(message);
-			}
-		};
-		return Object.freeze({ registerTool, unregisterTool, registerCommand });
-	};
-	const pluginToolsForSession = (
-		plugin: LoadedPlugin,
-		sessionId: string
-	): readonly PluginToolDescriptor[] => {
-		const state = sessionStates.get(sessionId);
-		if (state?.disabled.has(plugin.id)) {
-			return [];
-		}
-		const tools = new Map(plugin.tools.map((tool) => [tool.localName, tool]));
-		if (state === undefined) {
-			return [...tools.values()];
-		}
-		for (const localName of tools.keys()) {
-			if (state.maskedTools.has(sessionToolKey(plugin.id, localName))) {
-				tools.delete(localName);
-			}
-		}
-		for (const tool of state.tools.values()) {
-			if (tool.pluginId === plugin.id) {
-				tools.set(tool.localName, tool);
-			}
-		}
-		return [...tools.values()];
-	};
-	const findToolOwner = (
-		modelName: string,
-		sessionId?: string
-	): string | undefined => {
-		for (const candidate of plugins) {
-			if (
-				pluginToolsForSession(candidate, sessionId ?? "").some(
-					(tool) => tool.name === modelName
-				)
-			) {
-				return candidate.id;
-			}
-		}
 	};
 	const assertPluginSessionCapabilityActive = (
 		state: SessionPluginState,
@@ -1369,31 +1139,13 @@ export const createPluginRuntime = (
 		if (disabledPlugins.has(plugin.id)) {
 			return;
 		}
-		const scope: MutablePluginScope = {
-			commands: new Map(),
-			maskedTools: new Set(),
-			tools: new Map(),
-		};
-		const publishScope = (): void => {
-			for (const [name, tool] of scope.tools) {
-				state.tools.set(sessionToolKey(plugin.id, name), tool);
-			}
-			for (const name of scope.maskedTools) {
-				state.maskedTools.add(sessionToolKey(plugin.id, name));
-			}
-			for (const [name, command] of scope.commands) {
-				state.commands.set(name, command);
-			}
-		};
+		const scope = registrations.openSession(plugin, state.context.sessionId);
 		try {
 			await plugin.onSessionStart?.(
 				contextForPlugin(plugin, state, state.context),
-				createScopeApi(plugin, scope, {
-					commandsAllowed: true,
-					sessionId: state.context.sessionId,
-				}) as PluginRegistrationAPI
+				scope.api
 			);
-			publishScope();
+			scope.publish();
 			state.started.add(plugin.id);
 			const binding = pluginUIHosts.get(state.context.sessionId);
 			if (binding !== undefined) {
@@ -1401,7 +1153,7 @@ export const createPluginRuntime = (
 			}
 		} catch (error) {
 			if (error instanceof PluginRegistrationError) {
-				publishScope();
+				scope.publish();
 				state.started.add(plugin.id);
 				const binding = pluginUIHosts.get(state.context.sessionId);
 				if (binding !== undefined) {
@@ -1409,6 +1161,7 @@ export const createPluginRuntime = (
 				}
 				return;
 			}
+			scope.discard();
 			state.disabled.add(plugin.id);
 			notifyRendererChanges();
 			closePluginUIHandles(state.context.sessionId, undefined, plugin.id);
@@ -1436,17 +1189,14 @@ export const createPluginRuntime = (
 		}
 		const deferred = Promise.withResolvers<void>();
 		const state: SessionPluginState = {
-			commands: new Map(),
 			context,
 			closed: false,
 			disabled: new Set(),
 			generation: persistence?.getHistoryGeneration() ?? 0,
 			...omitUndefined({ historyPersistence, persistence }),
-			maskedTools: new Set(),
 			started: new Set(),
 			startPromise: deferred.promise,
 			toolPresentationDescriptors: new Map(),
-			tools: new Map(),
 		};
 		sessionStates.set(context.sessionId, state);
 		void (async () => {
@@ -1494,6 +1244,7 @@ export const createPluginRuntime = (
 				closingPluginUISessions.delete(context.sessionId);
 				if (sessionStates.get(context.sessionId) === state) {
 					sessionStates.delete(context.sessionId);
+					registrations.closeSession(context.sessionId);
 				}
 			}
 		})();
@@ -1504,17 +1255,13 @@ export const createPluginRuntime = (
 		plugin: LoadedPlugin,
 		context: PluginBeforeAgentTurnInputContext,
 		hostContext: unknown,
-		turnToolOwners: Map<string, string>
+		turn: PluginTurnRegistrations
 	): Promise<readonly PluginToolDescriptor[] | null> => {
 		if (!isEnabledForSession(plugin, context.sessionId)) {
 			return null;
 		}
-		const scope: MutablePluginScope = {
-			commands: new Map(),
-			maskedTools: new Set(),
-			tools: new Map(),
-		};
 		if (plugin.onBeforeAgentTurn !== undefined) {
+			const scope = turn.open(plugin);
 			try {
 				const pluginContext = contextForPlugin(
 					plugin,
@@ -1525,13 +1272,11 @@ export const createPluginRuntime = (
 					hostContext === undefined
 						? pluginContext
 						: attachPluginHostContext(pluginContext, hostContext),
-					createScopeApi(plugin, scope, {
-						commandsAllowed: false,
-						sessionId: context.sessionId,
-						turnToolOwners,
-					}) as PluginToolRegistrationAPI
+					scope.api
 				);
+				scope.publish();
 			} catch (error) {
+				scope.discard();
 				addDiagnostic(
 					plugin,
 					`Plugin pre-Agent-Turn hook failed; its tools were omitted for this Turn: ${getErrorMessage(error, String(error))}`
@@ -1543,41 +1288,20 @@ export const createPluginRuntime = (
 		if (storageError !== undefined) {
 			throw storageError;
 		}
-		const tools = new Map(
-			pluginToolsForSession(plugin, context.sessionId).map((tool) => [
-				tool.localName,
-				tool,
-			])
-		);
-		for (const name of scope.maskedTools) {
-			tools.delete(name);
-		}
-		for (const [name, tool] of scope.tools) {
-			tools.set(name, tool);
-		}
-		const pluginTools = [...tools.values()];
-		for (const tool of pluginTools) {
-			turnToolOwners.set(tool.name, plugin.id);
-		}
-		return pluginTools;
+		return turn.tools(plugin.id);
 	};
 	const resolveToolsForTurn = async (
 		context: PluginBeforeAgentTurnInputContext,
 		hostContext?: unknown
 	): Promise<readonly PluginToolDescriptor[]> => {
 		const resolved: PluginToolDescriptor[] = [];
-		const turnToolOwners = new Map<string, string>();
-		for (const plugin of plugins) {
-			for (const tool of pluginToolsForSession(plugin, context.sessionId)) {
-				turnToolOwners.set(tool.name, plugin.id);
-			}
-		}
+		const turn = registrations.beginTurn(context.sessionId);
 		for (const plugin of plugins) {
 			const pluginTools = await resolvePluginToolsForTurn(
 				plugin,
 				context,
 				hostContext,
-				turnToolOwners
+				turn
 			);
 			if (pluginTools !== null) {
 				resolved.push(...pluginTools);
@@ -1799,9 +1523,9 @@ export const createPluginRuntime = (
 		sessionId: string,
 		options?: Readonly<{ includeTurnRenderers?: true }>
 	): readonly (PluginToolDescriptor | PluginToolPresentationDescriptor)[] {
-		const availableTools = plugins
-			.filter((plugin) => isEnabledForSession(plugin, sessionId))
-			.flatMap((plugin) => pluginToolsForSession(plugin, sessionId));
+		const availableTools = plugins.flatMap((plugin) =>
+			registrations.tools(plugin.id, sessionId)
+		);
 		if (options?.includeTurnRenderers !== true) {
 			return Object.freeze(availableTools);
 		}
@@ -1948,9 +1672,9 @@ export const createPluginRuntime = (
 			const command =
 				plugin === undefined
 					? undefined
-					: commandsForPlugin(plugin, context.sessionId).find(
-							(candidate) => candidate.name === name
-						);
+					: registrations
+							.commands(plugin.id, context.sessionId)
+							.find((candidate) => candidate.name === name);
 			if (
 				plugin === undefined ||
 				command === undefined ||
@@ -2048,7 +1772,11 @@ export const createPluginRuntime = (
 			);
 		},
 		getCommands(sessionId) {
-			return Object.freeze(allCommands(sessionId));
+			return Object.freeze(
+				plugins.flatMap((plugin) =>
+					registrations.commands(plugin.id, sessionId)
+				)
+			);
 		},
 		getToolDescriptors,
 		recordToolPresentationDescriptors,
