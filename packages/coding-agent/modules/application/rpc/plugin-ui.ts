@@ -294,16 +294,6 @@ export const createRpcPluginUIHost = (
 		}
 		transport.update(update);
 	};
-	const publishUpdate = (update: PluginUIUpdate): void => {
-		if (closed || !isRpcPluginUIUpdate(update)) {
-			return;
-		}
-		if (!contributionStore.applyUpdate(update)) {
-			return;
-		}
-		contributionOwners.add(update.pluginId);
-		transport.update(update);
-	};
 	const clearPluginContributions = (pluginId: string): void => {
 		if (!contributionOwners.delete(pluginId)) {
 			return;
@@ -469,9 +459,6 @@ export const createRpcPluginUIHost = (
 			});
 			handles.add(handle);
 			return handle;
-		},
-		update(update) {
-			publishUpdate(update);
 		},
 	});
 };

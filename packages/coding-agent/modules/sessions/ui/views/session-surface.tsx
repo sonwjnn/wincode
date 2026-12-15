@@ -22,6 +22,7 @@ import {
 	useAgentRegistry,
 } from "@/modules/agents";
 import type { AgentRegistry } from "@/modules/agents/registry";
+import { useInteractivePluginRuntime } from "@/modules/plugins/ui/plugin-renderer-boundary";
 import { useOptionalPluginUIHost } from "@/modules/plugins/ui/plugin-ui-host";
 import { usePromptConfig } from "@/modules/prompt-settings/context/prompt-config-provider";
 import {
@@ -81,7 +82,6 @@ import type {
 import type { SessionId } from "@/shared/identifiers";
 import { useDialog } from "@/shared/providers/dialog/dialog-provider";
 import { useTheme } from "@/shared/providers/theme/theme-provider";
-import { getInteractivePluginRuntime } from "@/shared/runtime-context";
 import { SessionForkProvenanceBanner } from "../components/session-fork-provenance-banner";
 import {
 	SessionWriterAction,
@@ -429,7 +429,7 @@ export function SessionSurface({
 		submissionSelectionOverride,
 		thinkingLevel,
 	} = usePromptConfig();
-	const pluginRuntime = getInteractivePluginRuntime();
+	const pluginRuntime = useInteractivePluginRuntime();
 	const pluginUIHost = useOptionalPluginUIHost();
 	useEffect(() => {
 		if (pluginRuntime === undefined || pluginUIHost === null) {

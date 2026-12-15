@@ -243,6 +243,9 @@ The common contract through which built-in and file-loaded Plugins contribute to
 **Plugin UI**:
 A user-facing presentation or interaction contributed by a Plugin through the Coding-Agent Application. It is distinct from the Plugin's executable tools and from the Session content it presents. _Avoid_: Plugin-owned terminal, Plugin application
 
+**Plugin UI Contribution**:
+Plugin UI that a Plugin sets once and Wincode keeps showing for the rest of the Plugin Session, such as a status, widget, or composer editor. It survives leaving and reopening the Session view. _Avoid_: Plugin UI Request, view state
+
 **Plugin UI Request**:
 A host-mediated request to present an interactive Plugin UI and optionally return a user result. Its lifetime is distinct from the Agent Turn that triggered it. _Avoid_: Agent input, Agent Turn
 

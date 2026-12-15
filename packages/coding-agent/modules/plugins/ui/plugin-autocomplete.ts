@@ -2,7 +2,38 @@ import type {
 	PluginAutocompleteContext,
 	PluginAutocompleteProvider,
 	PluginAutocompleteProviderFactory,
+	PluginAutocompleteProviderOptions,
 } from "../public";
+
+const AUTOCOMPLETE_INVALID_TRIGGER_PATTERN = /[\s\p{C}]/u;
+
+export const normalizeAutocompleteTriggerCharacters = (
+	options: PluginAutocompleteProviderOptions | undefined
+): readonly string[] | undefined => {
+	const characters = options?.triggerCharacters;
+	if (characters === undefined) {
+		return;
+	}
+	if (!Array.isArray(characters) || characters.length === 0) {
+		throw new TypeError("triggerCharacters must be a nonempty character list.");
+	}
+	const normalized = new Set<string>();
+	for (const character of characters) {
+		if (
+			typeof character !== "string" ||
+			[...character].length !== 1 ||
+			AUTOCOMPLETE_INVALID_TRIGGER_PATTERN.test(character) ||
+			character === "/" ||
+			character === "@"
+		) {
+			throw new TypeError(
+				"Each autocomplete trigger must be one printable non-whitespace character other than / or @."
+			);
+		}
+		normalized.add(character);
+	}
+	return Object.freeze([...normalized]);
+};
 
 export const createPluginAutocompleteContext = (
 	text: string,

@@ -47,6 +47,7 @@
     "packages/coding-agent/test/application/plugin-registration-scopes.test.ts": "core",
     "packages/coding-agent/test/application/plugin-registry.test.ts": "core",
     "packages/coding-agent/test/application/plugin-runtime.test.ts": "core",
+    "packages/coding-agent/test/application/plugin-session-ui.test.ts": "core",
     "packages/coding-agent/test/application/plugin-tools.test.ts": "core",
     "packages/coding-agent/test/application/plugins.test.ts": "smoke",
     "packages/coding-agent/test/application/project-trust.test.ts": "smoke",
