@@ -6815,9 +6815,22 @@ export const createSessionJsonlStore = (
 						);
 					}
 				);
+				// The creation checkpoint is always copied, but its Record belongs to
+				// the fork only when the checkpoint's history path runs through it.
 				const sourceRecords = sourcePrefixEntries.flatMap((entry) => {
 					const record = recordFromSessionLogEntry(entry);
-					return record === undefined ? [] : [record];
+					if (
+						record === undefined ||
+						(entry.envelope.type === "session.created" &&
+							!sourcePathEntryIds.has(
+								toSessionHistoryEntryId(
+									String(entry.envelope.payload.initialHistoryEntryId)
+								)
+							))
+					) {
+						return [];
+					}
+					return [record];
 				});
 				const checkpointAssessment = assessSessionForkCheckpoint(
 					sourceRecords,
