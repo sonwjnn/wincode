@@ -5261,6 +5261,110 @@ describe("Session Host lifetime", () => {
 		}
 	});
 
+	test("a message still being accepted when the user leaves the Session is sent, not dropped", async () => {
+		const seeded = await seedSession("leave-while-accepting", "completed");
+		const manager = createSessionHostManager();
+		const capabilities = createCapabilities(store, {}, manager);
+		const modelCheck = Promise.withResolvers<void>();
+		const answered = Promise.withResolvers<void>();
+		manager.onEvent(({ event }) => {
+			if (event.type === "agent-turn-completed") {
+				answered.resolve();
+			}
+		});
+		try {
+			const host = await manager.openHost({
+				capabilities,
+				storage: store,
+				sessionId: seeded.sessionId,
+				view: true,
+			});
+			const sending = host.withSessionWork(
+				async () => {
+					await modelCheck.promise;
+					return host.agentSession.prompt(
+						sendInput(capabilities, "sent just before leaving")
+					);
+				},
+				(reason) => ({ reason, rejected: true as const })
+			);
+			await manager.releaseView(seeded.sessionId);
+			modelCheck.resolve();
+
+			expect(await sending).toMatchObject({ rejected: false });
+			await answered.promise;
+			expect(
+				JSON.stringify(await store.listSessionRecords(seeded.sessionId))
+			).toContain("sent just before leaving");
+		} finally {
+			modelCheck.resolve();
+			await manager.shutdownAll();
+		}
+	});
+
+	test("a Session left while its work is refused still releases its writer", async () => {
+		const seeded = await seedSession("leave-while-refusing", "completed");
+		const manager = createSessionHostManager();
+		const capabilities = createCapabilities(store, {}, manager);
+		const modelCheck = Promise.withResolvers<void>();
+		try {
+			const host = await manager.openHost({
+				capabilities,
+				storage: store,
+				sessionId: seeded.sessionId,
+				view: true,
+			});
+			const refused = host.withSessionWork(
+				() => modelCheck.promise,
+				() => undefined
+			);
+			await manager.releaseView(seeded.sessionId);
+			modelCheck.resolve();
+			await refused;
+
+			// Opening again waits for the unload that the refusal released.
+			const reopened = await manager.openHost({
+				capabilities,
+				storage: store,
+				sessionId: seeded.sessionId,
+				view: true,
+			});
+			expect(reopened).not.toBe(host);
+		} finally {
+			modelCheck.resolve();
+			await manager.shutdownAll();
+		}
+	});
+
+	test.each([
+		"delete",
+		"export",
+	] as const)("quitting waits for a running Session %s", async (operation) => {
+		const seeded = await seedSession(`quit-during-${operation}`, "completed");
+		const manager = createSessionHostManager();
+		const entered = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
+		const events: string[] = [];
+		const running = manager.withIdleForSessionLifecycle(
+			seeded.sessionId,
+			async () => {
+				entered.resolve();
+				await finish.promise;
+				events.push(operation);
+			},
+			operation
+		);
+		await entered.promise;
+		const quitting = manager.shutdownAll().then(() => events.push("quit"));
+		// Real I/O gives a shutdown that does not wait the time to finish first.
+		await store.listSessions();
+		await store.listSessionRecords(seeded.sessionId);
+		finish.resolve();
+		await Promise.all([running, quitting]);
+
+		expect(events).toEqual([operation, "quit"]);
+	});
+
 	test("releases a completed idle Session writer after its last view", async () => {
 		const seeded = await seedSession("idle-view-release");
 		const manager = createSessionHostManager();

@@ -51,6 +51,8 @@ type ManagedHostEntry = {
 	pendingPluginSessionStorageError: Error | undefined;
 	sessionHistory: SessionHistory;
 	unloadCheck: Promise<void> | undefined;
+	/** Set when the last view left while Session work was still being accepted. */
+	unloadAfterWork: boolean;
 };
 
 export class SessionHostBusyError extends Error {
@@ -245,6 +247,11 @@ export const createSessionHostManager = (
 		) {
 			return;
 		}
+		if (sessionWorkAdmissionsBySession.has(entry.sessionId)) {
+			// Closing now would reject a message the user already sent.
+			entry.unloadAfterWork = true;
+			return;
+		}
 		const unloadCheck = Promise.withResolvers<void>();
 		entry.unloadCheck = unloadCheck.promise;
 		try {
@@ -365,6 +372,7 @@ export const createSessionHostManager = (
 				reportWriteOutcome: reportPluginWriteOutcome,
 			},
 			unloadCheck: undefined,
+			unloadAfterWork: false,
 		};
 		entries.set(sessionId, entry);
 		entry.unsubscribeBackgroundWork =
@@ -779,6 +787,14 @@ export const createSessionHostManager = (
 				sessionWorkAdmissionsInProgress -= 1;
 				if (sessionId !== undefined) {
 					changeSessionCount(sessionWorkAdmissionsBySession, sessionId, -1);
+					const entry = entries.get(sessionId);
+					if (
+						entry?.unloadAfterWork === true &&
+						!sessionWorkAdmissionsBySession.has(sessionId)
+					) {
+						entry.unloadAfterWork = false;
+						void maybeUnload(entry);
+					}
 				}
 			},
 		});
@@ -1210,6 +1226,19 @@ export const createSessionHostManager = (
 			);
 		}
 	};
+	/** Runs an operation that shutdown must wait for, because it writes storage. */
+	const runTracked = async <Result>(
+		action: () => Promise<Result>
+	): Promise<Result> => {
+		const completed = Promise.withResolvers<void>();
+		activeExclusiveCompletions.add(completed.promise);
+		try {
+			return await action();
+		} finally {
+			activeExclusiveCompletions.delete(completed.promise);
+			completed.resolve();
+		}
+	};
 	const runLifecycleAction = async <Result>(
 		openEntries: readonly ManagedHostEntry[],
 		action: (context: SessionLifecycleContext) => Promise<Result>,
@@ -1248,7 +1277,9 @@ export const createSessionHostManager = (
 			if (operation === "export") {
 				sessionLifecycleOperations.add(sessionId);
 				try {
-					return await action({ existingHostWriter: entry !== undefined });
+					return await runTracked(() =>
+						action({ existingHostWriter: entry !== undefined })
+					);
 				} finally {
 					sessionLifecycleOperations.delete(sessionId);
 					const current = entries.get(sessionId);
@@ -1257,10 +1288,12 @@ export const createSessionHostManager = (
 					}
 				}
 			}
-			return runLifecycleAction(
-				entry === undefined ? [] : [entry],
-				action,
-				sessionId
+			return runTracked(() =>
+				runLifecycleAction(
+					entry === undefined ? [] : [entry],
+					action,
+					sessionId
+				)
 			);
 		};
 	const runExclusiveSessionAction = async <Result>(
@@ -1268,15 +1301,11 @@ export const createSessionHostManager = (
 		entry: ManagedHostEntry | undefined,
 		action: (host: SessionHost | undefined) => Promise<Result>
 	): Promise<Result> => {
-		const completed = Promise.withResolvers<void>();
 		exclusiveSessionOperations.add(sessionId);
-		activeExclusiveCompletions.add(completed.promise);
 		try {
-			return await action(entry?.host);
+			return await runTracked(() => action(entry?.host));
 		} finally {
 			exclusiveSessionOperations.delete(sessionId);
-			activeExclusiveCompletions.delete(completed.promise);
-			completed.resolve();
 			if (entry?.views === 0) {
 				void maybeUnload(entry);
 			}
