@@ -1039,6 +1039,35 @@ export default (api) => {
 	await runtime.shutdown();
 });
 
+test("a Plugin Command registered by a factory offers its argument completions", async () => {
+	const runtime = await loadPlugins({
+		bundledPlugins: [
+			{
+				factory: (api) => {
+					api.definePlugin({ id: "completing" }).registerCommand({
+						description: "Open a project.",
+						getArgumentCompletions: () => [{ label: "Alpha", value: "alpha" }],
+						handler: () => "opened",
+						name: "open_project",
+					});
+				},
+				id: "completing",
+			},
+		],
+		cliPaths: [],
+		config: createConfigRuntime(workspace, configRoot),
+	});
+
+	try {
+		const command = runtime
+			.getCommands()
+			.find(({ name }) => name === "open_project");
+		expect(command?.getArgumentCompletions).toBeFunction();
+	} finally {
+		await runtime.shutdown();
+	}
+});
+
 test("built-in and Custom Command names win over colliding Plugin Commands", async () => {
 	const collisionWorkspace = path.join(
 		installedRoot,

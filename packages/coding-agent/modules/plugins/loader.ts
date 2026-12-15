@@ -847,6 +847,9 @@ const loadedPluginFromDraft = (
 		(command) =>
 			Object.freeze({
 				description: command.description,
+				...omitUndefined({
+					getArgumentCompletions: command.getArgumentCompletions,
+				}),
 				...(command.handler === undefined ? {} : { handler: command.handler }),
 				name: command.name,
 				...(command.statusPanelId === undefined

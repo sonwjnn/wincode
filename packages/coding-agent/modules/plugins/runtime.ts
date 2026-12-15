@@ -398,6 +398,10 @@ const toolNameFor = (pluginId: string, localName: string): string =>
 
 const commandKey = (name: string): string => name.toLowerCase();
 
+/** Local Tool names are unique only within one Plugin. */
+const sessionToolKey = (pluginId: string, localName: string): string =>
+	JSON.stringify([pluginId, localName]);
+
 const descriptorForTool = (
 	plugin: LoadedPlugin,
 	tool: PluginTool
@@ -1129,12 +1133,14 @@ export const createPluginRuntime = (
 		if (state === undefined) {
 			return [...tools.values()];
 		}
-		for (const name of state.maskedTools) {
-			tools.delete(name);
+		for (const localName of tools.keys()) {
+			if (state.maskedTools.has(sessionToolKey(plugin.id, localName))) {
+				tools.delete(localName);
+			}
 		}
-		for (const [name, tool] of state.tools) {
+		for (const tool of state.tools.values()) {
 			if (tool.pluginId === plugin.id) {
-				tools.set(name, tool);
+				tools.set(tool.localName, tool);
 			}
 		}
 		return [...tools.values()];
@@ -1370,10 +1376,10 @@ export const createPluginRuntime = (
 		};
 		const publishScope = (): void => {
 			for (const [name, tool] of scope.tools) {
-				state.tools.set(name, tool);
+				state.tools.set(sessionToolKey(plugin.id, name), tool);
 			}
 			for (const name of scope.maskedTools) {
-				state.maskedTools.add(name);
+				state.maskedTools.add(sessionToolKey(plugin.id, name));
 			}
 			for (const [name, command] of scope.commands) {
 				state.commands.set(name, command);
