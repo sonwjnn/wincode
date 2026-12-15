@@ -158,6 +158,15 @@ The local Sessions one workspace holds, used to list and open them: identity, ti
 **Session Log**:
 The append-only JSONL file that is the canonical source of one Session's records, metadata, history events, and Plugin entries. It is distinct from the **Session Projection**, the rebuildable SQLite view queried for pages and statistics: a committed log entry survives a projection failure, and a projection is always caught up from the log, never the other way round. `SessionLog` is the module that appends, verifies, reconciles, and quarantines this file. _Avoid_: session storage, Session Store, SQLite history
 
+**Active Leaf**:
+The history entry a Session currently continues from, or none when it continues from the root. Moving it selects a different line of history without removing any entry. _Avoid_: latest message, log head
+
+**Selected Path**:
+The line of history entries from the root to the Active Leaf. Entries on sibling branches stay in the Session but are not on this path, even when they were committed earlier. _Avoid_: log prefix, full history
+
+**Session Log Derivation**:
+Building a new, independent Session Log from one path through a source Session's history. The path may end at the Active Leaf or at another chosen entry. A Session Fork and a branch-scoped Session Bundle each begin with one. _Avoid_: log copy, prefix copy, Session Log migration
+
 **Read Point**:
 A minted marker naming the exact log prefix a cursor read promises to return. Reading at a read point deliberately does not catch the projection up to the log head; a rebuild, deletion, or replacement that invalidates the marker reports `cursor_expired` instead of returning another point's page. It is distinct from **head**, which is the current end of the log and the target of every read without a cursor. _Avoid_: cursor position, snapshot version
 

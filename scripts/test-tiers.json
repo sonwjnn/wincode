@@ -187,6 +187,7 @@
     "packages/coding-agent/test/sessions/session-jsonl-codec.test.ts": "core",
     "packages/coding-agent/test/sessions/session-jsonl-sdk.test.ts": "core",
     "packages/coding-agent/test/sessions/session-jsonl-steering.test.ts": "core",
+    "packages/coding-agent/test/sessions/session-log-derivation.test.ts": "core",
     "packages/coding-agent/test/sessions/session-log-identifiers.test.ts": "core",
     "packages/coding-agent/test/sessions/session-plugin-state.test.ts": "core",
     "packages/coding-agent/test/sessions/session-record.test.ts": "core",
