@@ -17,6 +17,7 @@ import {
 import type { Provider, ProviderModel } from "@wincode/ai";
 import type { TestRendererSetup } from "@wincode/tui/testing";
 import { act } from "react";
+import type { PluginUI } from "@/modules/plugins/public";
 import {
 	createPluginRuntime,
 	type LoadedPlugin,
@@ -539,6 +540,86 @@ test("shows the opening state, then the session it opened", async () => {
 	} finally {
 		cleanupSessionRender();
 		setup?.renderer.destroy();
+	}
+});
+
+/** Runs a Session whose only Plugin keeps the UI it received at Session start. */
+const renderPluginUISession = async () => {
+	const started = Promise.withResolvers<PluginUI>();
+	const runtime = createPluginRuntime(
+		[
+			{
+				commands: [],
+				id: "session_ui",
+				onSessionStart: ({ ui }) => {
+					ui.setStatus("sync", "tracker connected");
+					started.resolve(ui);
+				},
+				sourcePath: path.join(testDirectory, "session-ui.ts"),
+				tools: [],
+				workspace: testDirectory,
+			},
+		],
+		[]
+	);
+	const previousRuntimeContext = getInteractiveRuntimeContext();
+	const { id } = await store.createEmptySession({ model: E2E_MODEL });
+	const rendered = await renderSession({
+		pluginRuntime: runtime,
+		pricing: createE2ePricing(200_000),
+		sessionId: id,
+	});
+	const ui = await started.promise;
+	await waitForSessionFrame(rendered.setup, (frame) =>
+		frame.includes("Ask anything...")
+	);
+	return {
+		dispose: async (): Promise<void> => {
+			cleanupSessionRender();
+			rendered.setup.renderer.destroy();
+			await runtime.shutdown();
+			setInteractiveRuntimeContext(previousRuntimeContext);
+		},
+		rendered,
+		runtime,
+		sessionId: id,
+		ui,
+	};
+};
+
+test("UI a Plugin sets at Session start stays visible and updatable once the chat opens", async () => {
+	const view = await renderPluginUISession();
+	try {
+		expect(requireTestFrame(view.rendered.setup)).toContain(
+			"tracker connected"
+		);
+
+		await act(() => view.ui.setStatus("sync", "tracker offline"));
+		await settleSessionUi(view.rendered.setup);
+		expect(requireTestFrame(view.rendered.setup)).toContain("tracker offline");
+	} finally {
+		await view.dispose();
+	}
+});
+
+test("leaving the Session view settles its open Plugin dialog instead of leaving the Plugin waiting", async () => {
+	const view = await renderPluginUISession();
+	try {
+		let answer: Promise<string | undefined> | undefined;
+		await act(() => {
+			answer = view.ui.input("Issue number");
+		});
+		await waitForSessionFrame(view.rendered.setup, (frame) =>
+			frame.includes("Issue number")
+		);
+
+		await view.rendered.setSessionViewOpen(false);
+		await settleSessionUi(view.rendered.setup);
+
+		expect(await answer).toBeUndefined();
+		expect(requireTestFrame(view.rendered.setup)).not.toContain("Issue number");
+	} finally {
+		await view.dispose();
 	}
 });
 

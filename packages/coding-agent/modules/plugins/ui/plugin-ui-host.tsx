@@ -28,7 +28,6 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
-import { getInteractivePluginRuntime } from "@/shared/runtime-context";
 import type { DialogContextValue } from "../../../shared/providers/dialog/dialog-provider";
 import {
 	useDialog,
@@ -78,7 +77,6 @@ import type {
 	PluginUIWidgetPlacement,
 } from "../public";
 import { PluginUICustomError } from "../public";
-import type { PluginRuntime } from "../runtime";
 import {
 	createPluginUIContributionStore,
 	EMPTY_PLUGIN_UI_CHROME,
@@ -618,7 +616,6 @@ const CUSTOM_UI_KEYBINDINGS = Object.freeze({
 
 type PluginUICustomPresentationProps = Readonly<{
 	children: ReactNode;
-	pluginRuntime?: PluginRuntime;
 	sessionId: string;
 }>;
 
@@ -1090,14 +1087,15 @@ const getSessionCustomUIRequest = (
 ): PluginUICustomHostRequest | null =>
 	request?.sessionId === sessionId ? request : null;
 
-/** Mounts host-mediated custom UI without taking ownership of the renderer. */
+/**
+ * Renders custom UI for a Session whose host `SessionSurface` already bound.
+ * Binding here too would discard what Plugins set at Session start.
+ */
 export function PluginUICustomPresentation({
 	children,
-	pluginRuntime: providedPluginRuntime,
 	sessionId,
 }: PluginUICustomPresentationProps) {
 	const host = useOptionalPluginUIHost();
-	const pluginRuntime = providedPluginRuntime ?? getInteractivePluginRuntime();
 	const request = useSyncExternalStore(
 		host?.subscribeCustomUI ?? EMPTY_PLUGIN_CUSTOM_UI.subscribe,
 		host?.getCustomUI ?? EMPTY_PLUGIN_CUSTOM_UI.get,
@@ -1152,13 +1150,6 @@ export function PluginUICustomPresentation({
 			activeRequest.fail(customBoundsResolution.error);
 		}
 	}, [activeRequest, customBoundsResolution]);
-
-	useEffect(() => {
-		if (host === null || pluginRuntime === undefined) {
-			return;
-		}
-		return pluginRuntime.bindPluginUIHost(sessionId, host);
-	}, [host, pluginRuntime, sessionId]);
 
 	useLayoutEffect(() => {
 		if (

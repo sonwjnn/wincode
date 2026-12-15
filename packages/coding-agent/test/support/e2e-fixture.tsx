@@ -12,9 +12,10 @@ import type { ProviderModel } from "@wincode/ai";
 import type { TestRendererSetup } from "@wincode/tui/testing";
 import { MockTreeSitterClient } from "@wincode/tui/testing";
 import { isUndefined, logger } from "@wincode/utils";
-import { act, useEffect } from "react";
+import { act, useEffect, useState } from "react";
 import { AgentRegistryProvider, useAgentRegistry } from "@/modules/agents";
 import type { PluginRuntime } from "@/modules/plugins/runtime";
+import { PluginUIHostProvider } from "@/modules/plugins/ui/plugin-ui-host";
 import { PromptConfigProvider } from "@/modules/prompt-settings/context/prompt-config-provider";
 import { writeComposerDraft } from "@/modules/sessions/hooks/input-controller/draft-store";
 import { getInteractiveSessionHostManager } from "@/modules/sessions/host/session-host-manager";
@@ -275,6 +276,8 @@ export const renderSession = async ({
 	readonly sessionId: SessionId;
 }): Promise<{
 	registryReady: Promise<void>;
+	/** Leaves or reopens the Session view while the application stays mounted. */
+	setSessionViewOpen: (open: boolean) => Promise<void>;
 	setup: TestRendererSetup;
 }> => {
 	const workspace = process.env.WINCODE_E2E_WORKSPACE ?? process.cwd();
@@ -298,6 +301,17 @@ export const renderSession = async ({
 	const resolveRegistryReady = (): void => {
 		registryReady.resolve(undefined);
 	};
+	let setViewOpen: ((open: boolean) => void) | undefined;
+	function SessionViewSwitch() {
+		const [open, setOpen] = useState(true);
+		setViewOpen = setOpen;
+		return open ? (
+			<SessionSurface
+				initialSubmission={initialSubmission}
+				sessionId={sessionId}
+			/>
+		) : null;
+	}
 	const setup = await testRenderWithClipboard(
 		<ThemeProvider themeName={DEFAULT_THEME.name}>
 			<ConfigProvider
@@ -313,13 +327,12 @@ export const renderSession = async ({
 							<PromptConfigProvider initialModel={E2E_MODEL}>
 								<DialogProvider>
 									<RouterContextProvider router={router}>
-										<CommandControllerProvider>
-											<SessionSurface
-												initialSubmission={initialSubmission}
-												sessionId={sessionId}
-											/>
-											<RegistryReadyProbe onReady={resolveRegistryReady} />
-										</CommandControllerProvider>
+										<PluginUIHostProvider>
+											<CommandControllerProvider>
+												<SessionViewSwitch />
+												<RegistryReadyProbe onReady={resolveRegistryReady} />
+											</CommandControllerProvider>
+										</PluginUIHostProvider>
 									</RouterContextProvider>
 								</DialogProvider>
 							</PromptConfigProvider>
@@ -330,7 +343,10 @@ export const renderSession = async ({
 		</ThemeProvider>,
 		{ height: 40, width: 120 }
 	);
-	return { registryReady: registryReady.promise, setup };
+	const setSessionViewOpen = async (open: boolean): Promise<void> => {
+		await act(() => setViewOpen?.(open));
+	};
+	return { registryReady: registryReady.promise, setSessionViewOpen, setup };
 };
 
 export const cleanupSessionRender = (): void => {

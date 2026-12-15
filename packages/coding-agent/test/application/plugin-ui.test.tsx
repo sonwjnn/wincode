@@ -333,7 +333,6 @@ const pluginUiTestEnvironment = async (
 		kittyKeyboard?: boolean;
 		width?: number;
 	}> = {},
-	bindPluginUIHostInEditor = false,
 	additionalPlugins: readonly Readonly<{
 		factory: PluginFactory;
 		id: string;
@@ -388,9 +387,6 @@ const pluginUiTestEnvironment = async (
 		setHideThinking: async () => undefined,
 		showContributionMessage: () => undefined,
 		showSessionTranscript: () => undefined,
-	};
-	const customEditorState: { setMounted: (mounted: boolean) => void } = {
-		setMounted: () => undefined,
 	};
 	const realComposerState: RealComposerState = {
 		context: undefined,
@@ -560,18 +556,10 @@ const pluginUiTestEnvironment = async (
 		return <text>{`${label}:${currentTheme.name}:${colors.primary}`}</text>;
 	}
 	function CustomEditorRegion() {
-		const [mounted, setMounted] = useState(true);
-		customEditorState.setMounted = setMounted;
-		if (!mounted) {
-			return <Composer />;
-		}
 		return (
 			<>
 				<PluginUIContributionStatus sessionId={sessionId} />
-				<PluginUICustomPresentation
-					{...(bindPluginUIHostInEditor ? { pluginRuntime: runtime } : {})}
-					sessionId={sessionId}
-				>
+				<PluginUICustomPresentation sessionId={sessionId}>
 					<Composer />
 				</PluginUICustomPresentation>
 			</>
@@ -740,9 +728,7 @@ const pluginUiTestEnvironment = async (
 	if (pluginUIHost === undefined) {
 		throw new Error("Plugin UI host was not mounted.");
 	}
-	const unbindPluginUIHost = bindPluginUIHostInEditor
-		? () => undefined
-		: runtime.bindPluginUIHost(sessionId, pluginUIHost);
+	const unbindPluginUIHost = runtime.bindPluginUIHost(sessionId, pluginUIHost);
 	await act(async () => {
 		await runtime.startSession({ executionMode, sessionId, workspace });
 	});
@@ -852,12 +838,11 @@ const pluginUiTestEnvironment = async (
 		realComposerEditor,
 		realComposerSession,
 		realComposerState,
-		setCustomEditorMounted: customEditorState.setMounted,
 	};
 };
 
 test("Plugin UI and Markdown display markers stay out of model input and durable Session Context", async () => {
-	const environment = await pluginUiTestEnvironment("interactive", {}, false, [
+	const environment = await pluginUiTestEnvironment("interactive", {}, [
 		{ factory: promptBoundaryAuditPlugin, id: promptAuditPluginId },
 	]);
 	let closeSharedSession: (() => Promise<void>) | undefined;
@@ -1541,7 +1526,6 @@ test("header and footer have host-wide first-owner conflicts and restore default
 	const environment = await pluginUiTestEnvironment(
 		"interactive",
 		{},
-		false,
 		[],
 		undefined,
 		true
@@ -2144,7 +2128,6 @@ test("the verified contribution example renders and clears its Plugin UI surface
 	const environment = await pluginUiTestEnvironment(
 		"interactive",
 		{},
-		false,
 		[],
 		undefined,
 		true
@@ -2230,7 +2213,6 @@ test("disabling a Plugin after its view unbinds clears host-wide chrome and titl
 	const environment = await pluginUiTestEnvironment(
 		"interactive",
 		{},
-		true,
 		[],
 		undefined,
 		true
@@ -2247,7 +2229,7 @@ test("disabling a Plugin after its view unbinds clears host-wide chrome and titl
 		if (pluginUIHost === undefined) {
 			throw new Error("The Plugin UI host fixture was not bound.");
 		}
-		await act(() => environment.setCustomEditorMounted(false));
+		await act(() => environment.unbindPluginUIHost());
 		await flushTestRenderer(environment.setup, 2);
 		expect(pluginUIHost.getChrome().header?.pluginId).toBe("issue_tracker_ui");
 		expect(pluginUIHost.getTitle()).toEqual({
@@ -2503,7 +2485,6 @@ test("Plugin shortcuts remain available when host binding precedes partial Sessi
 	const environment = await pluginUiTestEnvironment(
 		"interactive",
 		{ kittyKeyboard: true },
-		true,
 		[{ factory: partialRegistrationPlugin, id: pluginId }]
 	);
 	try {
@@ -2723,7 +2704,6 @@ test("PluginAPI rejects modifier-free shortcuts without consuming ordinary input
 	const environment = await pluginUiTestEnvironment(
 		"interactive",
 		{ kittyKeyboard: true },
-		false,
 		[{ factory: plainShortcutPlugin, id: pluginId }]
 	);
 	try {
@@ -2761,7 +2741,7 @@ test("PluginAPI rejects a modifier name used as the shortcut key", async () => {
 			handler: () => undefined,
 		});
 	};
-	const environment = await pluginUiTestEnvironment("interactive", {}, false, [
+	const environment = await pluginUiTestEnvironment("interactive", {}, [
 		{ factory: plugin, id: pluginId },
 	]);
 	try {
@@ -2793,7 +2773,6 @@ test("a matching Plugin Meta+W shortcut runs when the host does not claim it", a
 	const environment = await pluginUiTestEnvironment(
 		"interactive",
 		{ kittyKeyboard: false },
-		false,
 		[{ factory: plugin, id: pluginId }]
 	);
 	try {
@@ -2824,7 +2803,6 @@ test("a host Meta+W action suppresses a matching Plugin shortcut", async () => {
 	const environment = await pluginUiTestEnvironment(
 		"interactive",
 		{ kittyKeyboard: false },
-		false,
 		[{ factory: plugin, id: pluginId }],
 		(key) => {
 			hostActionCalls += 1;
@@ -3077,43 +3055,6 @@ test("custom UI cannot mutate the host composer keybindings", async () => {
 	}
 });
 
-test("Interactive Mode binds the custom editor host for its mounted Session and releases it on unmount", async () => {
-	const environment = await pluginUiTestEnvironment("interactive", {}, true);
-	try {
-		const { result: firstRequest } = await environment.executeCommand(
-			"plugin_ui_fixture",
-			"custom"
-		);
-		await flushTestRenderer(environment.setup, 2);
-		expect(environment.setup.captureCharFrame()).toContain("Fixture custom UI");
-
-		await environment.pressEscape();
-		expect(await firstRequest).toBe("undefined");
-		await act(() => environment.setCustomEditorMounted(false));
-
-		const { result: unboundRequest } = await environment.executeCommand(
-			"plugin_ui_fixture",
-			"custom"
-		);
-		expect(await unboundRequest).toBe("undefined");
-		expect(environment.setup.captureCharFrame()).not.toContain(
-			"Fixture custom UI"
-		);
-
-		await act(() => environment.setCustomEditorMounted(true));
-		const { result: reboundRequest } = await environment.executeCommand(
-			"plugin_ui_fixture",
-			"custom"
-		);
-		await flushTestRenderer(environment.setup, 2);
-		expect(environment.setup.captureCharFrame()).toContain("Fixture custom UI");
-		await environment.pressEscape();
-		expect(await reboundRequest).toBe("undefined");
-	} finally {
-		await environment.dispose();
-	}
-});
-
 test("the file-backed author Plugin loads through the CLI path, renders the shared notice with the host theme, and returns the reply", async () => {
 	const environment = await pluginUiTestEnvironment();
 	try {
@@ -3206,7 +3147,6 @@ test("declared autocomplete triggers match the token at the cursor and preserve 
 	const environment = await pluginUiTestEnvironment(
 		"interactive",
 		{},
-		true,
 		[],
 		undefined,
 		false,
@@ -3283,7 +3223,6 @@ test("an unmatched trigger does not suppress delegated file suggestions when the
 	const environment = await pluginUiTestEnvironment(
 		"interactive",
 		{},
-		true,
 		[],
 		undefined,
 		false,
@@ -3327,7 +3266,6 @@ test("matching autocomplete registrations delegate and apply in registration ord
 	const environment = await pluginUiTestEnvironment(
 		"interactive",
 		{},
-		true,
 		[],
 		undefined,
 		false,
@@ -3399,7 +3337,6 @@ test("pending triggered completions cannot reappear after edits or provider remo
 	const environment = await pluginUiTestEnvironment(
 		"interactive",
 		{},
-		true,
 		[],
 		undefined,
 		false,
@@ -3472,7 +3409,6 @@ test("pending triggered completions do not cross a Session switch with the same 
 	const environment = await pluginUiTestEnvironment(
 		"interactive",
 		{},
-		true,
 		[],
 		undefined,
 		false,
@@ -3525,7 +3461,6 @@ test("moving the composer caret refreshes completion before accepting a suggesti
 	const environment = await pluginUiTestEnvironment(
 		"interactive",
 		{},
-		true,
 		[],
 		undefined,
 		false,
@@ -3583,7 +3518,6 @@ test("custom editor exposes real composer submit, history, configured keys, and 
 	const environment = await pluginUiTestEnvironment(
 		"interactive",
 		{},
-		true,
 		[],
 		undefined,
 		false,
@@ -3671,7 +3605,6 @@ test("Interactive Mode returns multiline composer edits, paste, and selection th
 	const environment = await pluginUiTestEnvironment(
 		"interactive",
 		{ kittyKeyboard: true },
-		false,
 		[],
 		undefined,
 		false,
@@ -3711,7 +3644,6 @@ test("replacement Plugin editors keep ordinary Up and Down keys for local naviga
 	const environment = await pluginUiTestEnvironment(
 		"interactive",
 		{},
-		true,
 		[],
 		undefined,
 		false,
@@ -3750,7 +3682,6 @@ test("restoring the host editor after Plugin unload preserves Enter submission",
 	const environment = await pluginUiTestEnvironment(
 		"interactive",
 		{},
-		true,
 		[],
 		undefined,
 		false,
