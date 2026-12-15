@@ -10,6 +10,10 @@ Coding-Agent keeps ownership of Interactive Mode's single renderer, React root, 
 
 This revises ADR-0027 only where it assigns all reusable OpenTUI facilities to Coding-Agent and removes the `@wincode/tui` package name. The new package is a UI library, not the former application boundary: the executable, application composition, Execution Modes, Session Hosts, and mode adapters stay in Coding-Agent. Noninteractive execution remains React-free; RPC Plugin UI uses capability-negotiated protocol data rather than React components. ADR-0051's single-renderer ownership and ADR-0039's public, owner-qualified Plugin boundary remain in force.
 
+## Plugin UI Contribution lifetime
+
+A Plugin UI Contribution lives as long as its Plugin Session, not as long as one Session view. Wincode holds contributions outside the UI host and shows them again whenever a host is bound. Tying them to the view meant that UI set in `onSessionStart` was lost whenever the view was bound later, and a Plugin had no signal telling it to set that UI again. Plugin UI Requests still end with the view, because nobody is there to answer them.
+
 ## Trade-offs
 
 - OpenTUI and React become deliberate dependencies of the reusable UI surface. A renderer-neutral imperative API would require another rendering model and duplicate integration work.

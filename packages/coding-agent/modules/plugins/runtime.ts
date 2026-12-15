@@ -54,7 +54,6 @@ import type {
 	PluginSessionShutdownHook,
 	PluginSessionStartHook,
 	PluginSessionState,
-	PluginShortcutContext,
 	PluginShortcutRegistration,
 	PluginShutdownHook,
 	PluginStatusPanelActionContext,
@@ -66,7 +65,6 @@ import type {
 	PluginUICustomOptions,
 	PluginUIPromptContext,
 	PluginUIPromptHook,
-	PluginUIPromptKind,
 } from "./public";
 import {
 	PluginSessionHistoryWriteError,
@@ -80,13 +78,12 @@ import {
 	type PluginTurnRegistrations,
 } from "./registration-scopes";
 import type { PluginCommandDescriptor, PluginToolDescriptor } from "./types";
+import {
+	createPluginSessionUI,
+	type PluginUIInvocation,
+} from "./ui/plugin-session-ui";
 import { unsupportedPluginUI } from "./ui/plugin-ui-default";
-import type {
-	PluginUIHandle,
-	PluginUIHostBinding,
-	PluginUIOwner,
-	PluginUIUpdate,
-} from "./ui/plugin-ui-host-contract";
+import type { PluginUIHostBinding } from "./ui/plugin-ui-host-contract";
 
 export type PluginDiagnostic = Readonly<{
 	message: string;
@@ -228,7 +225,6 @@ export type PluginRuntime = Readonly<{
 		sessionId: string,
 		host: PluginUIHostBinding
 	) => () => void;
-	notifyPluginUIUpdate: (sessionId: string, update: PluginUIUpdate) => void;
 	getPluginUI: (pluginId: string, sessionId?: string) => PluginUI;
 	getResource: <Resource = unknown>(
 		pluginId: string,
@@ -321,24 +317,6 @@ type SessionPluginState = {
 	storageError?: Error;
 	stopPromise?: Promise<void>;
 	toolPresentationDescriptors: Map<string, PluginToolPresentationDescriptor>;
-};
-
-type PluginUIHostRegistration = Readonly<{
-	host: PluginUIHostBinding;
-	shortcutUnsubscribers: Map<string, () => void>;
-}>;
-
-type PluginUIInvocation = "command" | "event";
-
-type PluginUIHandleBinding = Readonly<{
-	binding: PluginUIHostRegistration;
-	handle: PluginUIHandle;
-	pluginId: string;
-}>;
-
-type PluginUIPromptSpan = {
-	context: PluginUIPromptContext;
-	count: number;
 };
 
 const commandFailure = (name: string): Error =>
@@ -452,38 +430,6 @@ export const createPluginRuntime = (
 	const backgroundWork = new Map<string, Set<Promise<void>>>();
 	const backgroundWorkErrors = new Map<string, unknown[]>();
 	const backgroundWorkListeners = new Map<string, Set<() => void>>();
-	const pluginUIHosts = new Map<string, PluginUIHostRegistration>();
-	// Host chrome outlives a Session view, but this registry must not retain an unmounted host.
-	const pluginUIHostReferences = new Set<WeakRef<PluginUIHostBinding>>();
-	const forEachPluginUIHost = (
-		visit: (host: PluginUIHostBinding) => void
-	): void => {
-		for (const reference of pluginUIHostReferences) {
-			const host = reference.deref();
-			if (host === undefined) {
-				pluginUIHostReferences.delete(reference);
-				continue;
-			}
-			visit(host);
-		}
-	};
-	const trackPluginUIHost = (host: PluginUIHostBinding): void => {
-		let tracked = false;
-		for (const reference of pluginUIHostReferences) {
-			const currentHost = reference.deref();
-			if (currentHost === undefined) {
-				pluginUIHostReferences.delete(reference);
-			} else if (currentHost === host) {
-				tracked = true;
-			}
-		}
-		if (!tracked) {
-			pluginUIHostReferences.add(new WeakRef(host));
-		}
-	};
-	const pluginUIHandles = new Map<string, Map<string, PluginUIHandleBinding>>();
-	const pluginUIPromptSpans = new Map<string, PluginUIPromptSpan>();
-	const closingPluginUISessions = new Set<string>();
 	const notifyBackgroundWorkChange = (sessionId: string): void => {
 		for (const listener of [
 			...(backgroundWorkListeners.get(sessionId) ?? []),
@@ -553,147 +499,60 @@ export const createPluginRuntime = (
 				reportUIPromptHookFailure(plugin, operation, error)
 			);
 	};
-	const beginUIPrompt = (
-		plugin: LoadedPlugin,
-		state: SessionPluginState,
-		kind: PluginUIPromptKind,
-		title: string
-	): (() => void) => {
-		const sessionId = state.context.sessionId;
-		const key = JSON.stringify([plugin.id, sessionId]);
-		const context: PluginUIPromptContext = Object.freeze({
-			executionMode: state.context.executionMode,
-			kind,
-			pluginId: plugin.id,
-			reason: "ui_prompt",
-			sessionId,
-			title,
-		});
-		let span = pluginUIPromptSpans.get(key);
-		if (span === undefined) {
-			span = { context, count: 0 };
-			pluginUIPromptSpans.set(key, span);
-			notifyUIPromptHook(
-				plugin,
-				plugin.onUIPromptStart,
-				context,
-				"prompt-start"
-			);
-		}
-		span.count += 1;
-		let released = false;
-		return () => {
-			if (released) {
+	const sessionUI = createPluginSessionUI({
+		getSession: (pluginId, sessionId) => {
+			const plugin = plugins.find((candidate) => candidate.id === pluginId);
+			const state = sessionStates.get(sessionId);
+			if (
+				plugin === undefined ||
+				state === undefined ||
+				state.stopPromise !== undefined ||
+				!isPluginEnabled(pluginId, sessionId)
+			) {
 				return;
 			}
-			released = true;
-			span.count -= 1;
-			if (span.count === 0) {
-				pluginUIPromptSpans.delete(key);
+			const { executionMode } = state.context;
+			return executionMode === "json" || executionMode === "print"
+				? undefined
+				: omitUndefined({ executionMode });
+		},
+		onPromptEnd: (context) => {
+			const plugin = plugins.find(({ id }) => id === context.pluginId);
+			if (plugin !== undefined) {
+				notifyUIPromptHook(plugin, plugin.onUIPromptEnd, context, "prompt-end");
+			}
+		},
+		onPromptStart: (context) => {
+			const plugin = plugins.find(({ id }) => id === context.pluginId);
+			if (plugin !== undefined) {
 				notifyUIPromptHook(
 					plugin,
-					plugin.onUIPromptEnd,
-					span.context,
-					"prompt-end"
+					plugin.onUIPromptStart,
+					context,
+					"prompt-start"
 				);
 			}
-		};
-	};
-	const closePluginUIShortcuts = (
-		sessionId: string,
-		binding?: PluginUIHostRegistration,
-		pluginId?: string
-	): void => {
-		const activeBinding = binding ?? pluginUIHosts.get(sessionId);
-		if (activeBinding === undefined) {
-			return;
-		}
-		for (const [
-			ownerPluginId,
-			unsubscribe,
-		] of activeBinding.shortcutUnsubscribers) {
-			if (pluginId !== undefined && ownerPluginId !== pluginId) {
-				continue;
+		},
+		onShortcutRegistrationFailure: (pluginId, error) => {
+			const plugin = plugins.find(({ id }) => id === pluginId);
+			if (plugin !== undefined) {
+				void logPluginFailure(
+					"Plugin keyboard shortcut registration failed",
+					plugin,
+					"shortcut-registration",
+					error
+				);
 			}
-			unsubscribe();
-			activeBinding.shortcutUnsubscribers.delete(ownerPluginId);
-		}
-	};
-	const closePluginUIHandles = (
-		sessionId: string,
-		binding?: PluginUIHostRegistration,
-		pluginId?: string
-	): void => {
-		closePluginUIShortcuts(sessionId, binding, pluginId);
-		const handles = pluginUIHandles.get(sessionId);
-		if (handles === undefined) {
-			return;
-		}
-		for (const [handleKey, entry] of handles) {
-			if (
-				(pluginId !== undefined && entry.pluginId !== pluginId) ||
-				(binding !== undefined && entry.binding !== binding)
-			) {
-				continue;
-			}
-			try {
-				entry.handle.close();
-			} catch {
-				// UI cleanup must not block Session or Plugin shutdown.
-			}
-			handles.delete(handleKey);
-		}
-		if (handles.size === 0) {
-			pluginUIHandles.delete(sessionId);
-		}
-	};
-	const clearPluginUIContributions = (pluginId: string): void => {
-		forEachPluginUIHost((host) => host.clearPlugin?.(pluginId));
-	};
+		},
+	});
 	const getPluginUI = (
 		pluginId: string,
 		sessionId?: string,
-		invocation: PluginUIInvocation = "event"
-	): PluginUI => {
-		if (sessionId === undefined) {
-			return unsupportedPluginUI;
-		}
-		const plugin = plugins.find((candidate) => candidate.id === pluginId);
-		const state = sessionStates.get(sessionId);
-		const binding = pluginUIHosts.get(sessionId);
-		if (
-			plugin === undefined ||
-			state === undefined ||
-			state.closed ||
-			disabledPlugins.has(pluginId) ||
-			state.disabled.has(pluginId) ||
-			closingPluginUISessions.has(sessionId) ||
-			(state.context.executionMode !== undefined &&
-				state.context.executionMode !== "interactive" &&
-				state.context.executionMode !== "rpc") ||
-			binding === undefined
-		) {
-			return unsupportedPluginUI;
-		}
-		let handles = pluginUIHandles.get(sessionId);
-		if (handles === undefined) {
-			handles = new Map();
-			pluginUIHandles.set(sessionId, handles);
-		}
-		const handleKey = `${pluginId}:${invocation}`;
-		const current = handles.get(handleKey);
-		if (current?.binding === binding) {
-			return current.handle.ui;
-		}
-		current?.handle.close();
-		const handle = binding.host.create(
-			{ pluginId, sessionId } satisfies PluginUIOwner,
-			(kind, title) => beginUIPrompt(plugin, state, kind, title),
-			invocation
-		);
-		handles.set(handleKey, { binding, handle, pluginId });
-		return handle.ui;
-	};
+		invocation?: PluginUIInvocation
+	): PluginUI =>
+		sessionId === undefined
+			? unsupportedPluginUI
+			: sessionUI.ui(pluginId, sessionId, invocation);
 	const start = async (): Promise<readonly PluginDiagnostic[]> => {
 		if (shutdownPromise !== undefined) {
 			await shutdownPromise;
@@ -838,96 +697,35 @@ export const createPluginRuntime = (
 		}
 		return transformed;
 	};
-	const registerPluginShortcuts = (
+	const activatePluginShortcuts = (
 		plugin: LoadedPlugin,
-		sessionId: string,
-		binding: PluginUIHostRegistration
+		sessionId: string
 	): void => {
-		const shortcuts = plugin.shortcuts ?? [];
-		const state = sessionStates.get(sessionId);
-		const registerShortcut = binding.host.registerShortcut;
-		if (
-			shortcuts.length === 0 ||
-			registerShortcut === undefined ||
-			binding.shortcutUnsubscribers.has(plugin.id) ||
-			state === undefined ||
-			state.closed ||
-			closingPluginUISessions.has(sessionId) ||
-			!state.started.has(plugin.id) ||
-			!isEnabledForSession(plugin, sessionId) ||
-			(state.context.executionMode !== undefined &&
-				state.context.executionMode !== "interactive")
-		) {
-			return;
-		}
-		const unsubscribers: (() => void)[] = [];
-		try {
-			for (const registration of shortcuts) {
-				unsubscribers.push(
-					registerShortcut(
-						{ pluginId: plugin.id, sessionId },
-						registration.shortcut,
-						() => {
-							const activeState = sessionStates.get(sessionId);
-							if (
-								pluginUIHosts.get(sessionId) !== binding ||
-								activeState !== state ||
-								activeState.closed ||
-								closingPluginUISessions.has(sessionId) ||
-								!activeState.started.has(plugin.id) ||
-								!isEnabledForSession(plugin, sessionId)
-							) {
-								return;
-							}
-							const ui = getPluginUI(plugin.id, sessionId);
-							if (ui === unsupportedPluginUI) {
-								return;
-							}
-							const context = Object.freeze({
-								pluginId: plugin.id,
-								sessionId,
-								shortcut: registration.shortcut,
-								ui,
-							}) satisfies PluginShortcutContext;
-							try {
-								void Promise.resolve(registration.handler(context)).catch(
-									(error: unknown) =>
-										logPluginFailure(
-											"Plugin keyboard shortcut failed",
-											plugin,
-											"shortcut",
-											error
-										)
-								);
-							} catch (error) {
-								void logPluginFailure(
-									"Plugin keyboard shortcut failed",
-									plugin,
-									"shortcut",
-									error
-								);
-							}
-						}
-					)
+		const runShortcut = async (
+			{ handler, shortcut }: PluginShortcutRegistration,
+			ui: PluginUI
+		): Promise<void> => {
+			try {
+				await handler(
+					Object.freeze({ pluginId: plugin.id, sessionId, shortcut, ui })
+				);
+			} catch (error) {
+				await logPluginFailure(
+					"Plugin keyboard shortcut failed",
+					plugin,
+					"shortcut",
+					error
 				);
 			}
-		} catch (error) {
-			for (const unsubscribe of unsubscribers) {
-				unsubscribe();
-			}
-			void logPluginFailure(
-				"Plugin keyboard shortcut registration failed",
-				plugin,
-				"shortcut-registration",
-				error
-			);
-			return;
-		}
-		binding.shortcutUnsubscribers.set(plugin.id, () => {
-			for (const unsubscribe of unsubscribers) {
-				unsubscribe();
-			}
-		});
+		};
+		sessionUI.activateShortcuts(
+			plugin.id,
+			sessionId,
+			(plugin.shortcuts ?? []).map((registration) => ({
+				run: (ui) => void runShortcut(registration, ui),
+				shortcut: registration.shortcut,
+			}))
+		);
 	};
 	const assertPluginSessionCapabilityActive = (
 		state: SessionPluginState,
@@ -1147,24 +945,18 @@ export const createPluginRuntime = (
 			);
 			scope.publish();
 			state.started.add(plugin.id);
-			const binding = pluginUIHosts.get(state.context.sessionId);
-			if (binding !== undefined) {
-				registerPluginShortcuts(plugin, state.context.sessionId, binding);
-			}
+			activatePluginShortcuts(plugin, state.context.sessionId);
 		} catch (error) {
 			if (error instanceof PluginRegistrationError) {
 				scope.publish();
 				state.started.add(plugin.id);
-				const binding = pluginUIHosts.get(state.context.sessionId);
-				if (binding !== undefined) {
-					registerPluginShortcuts(plugin, state.context.sessionId, binding);
-				}
+				activatePluginShortcuts(plugin, state.context.sessionId);
 				return;
 			}
 			scope.discard();
 			state.disabled.add(plugin.id);
 			notifyRendererChanges();
-			closePluginUIHandles(state.context.sessionId, undefined, plugin.id);
+			sessionUI.release(plugin.id, state.context.sessionId);
 			addDiagnostic(
 				plugin,
 				`Plugin Session start hook failed; disabled for this Session: ${getErrorMessage(error, String(error))}`
@@ -1211,11 +1003,10 @@ export const createPluginRuntime = (
 		if (state === undefined) {
 			return;
 		}
-		closingPluginUISessions.add(context.sessionId);
-		closePluginUIHandles(context.sessionId);
 		if (state.stopPromise !== undefined) {
 			return state.stopPromise;
 		}
+		sessionUI.closeSession(context.sessionId);
 		const closing = (async () => {
 			try {
 				await state.startPromise;
@@ -1241,7 +1032,6 @@ export const createPluginRuntime = (
 				}
 			} finally {
 				state.closed = true;
-				closingPluginUISessions.delete(context.sessionId);
 				if (sessionStates.get(context.sessionId) === state) {
 					sessionStates.delete(context.sessionId);
 					registrations.closeSession(context.sessionId);
@@ -1617,31 +1407,7 @@ export const createPluginRuntime = (
 		},
 
 		bindPromptSelectionTarget: promptSelectionBridge.bindPromptSelectionTarget,
-		bindPluginUIHost(sessionId, host) {
-			trackPluginUIHost(host);
-			const binding: PluginUIHostRegistration = Object.freeze({
-				host,
-				shortcutUnsubscribers: new Map(),
-			});
-			const previous = pluginUIHosts.get(sessionId);
-			if (previous !== undefined) {
-				closePluginUIHandles(sessionId, previous);
-			}
-			pluginUIHosts.set(sessionId, binding);
-			for (const plugin of plugins) {
-				registerPluginShortcuts(plugin, sessionId, binding);
-			}
-			return () => {
-				if (pluginUIHosts.get(sessionId) !== binding) {
-					return;
-				}
-				closePluginUIHandles(sessionId, binding);
-				pluginUIHosts.delete(sessionId);
-			};
-		},
-		notifyPluginUIUpdate(sessionId, update) {
-			pluginUIHosts.get(sessionId)?.host.update?.(update);
-		},
+		bindPluginUIHost: sessionUI.bind,
 		getPluginUI,
 		disablePlugin(pluginId, message) {
 			const plugin = plugins.find(({ id }) => id === pluginId);
@@ -1657,14 +1423,7 @@ export const createPluginRuntime = (
 				}
 			}
 			notifyRendererChanges();
-			const sessionIds = new Set([
-				...pluginUIHandles.keys(),
-				...pluginUIHosts.keys(),
-			]);
-			for (const sessionId of sessionIds) {
-				closePluginUIHandles(sessionId, undefined, pluginId);
-			}
-			clearPluginUIContributions(pluginId);
+			sessionUI.release(pluginId);
 			addDiagnostic(plugin, message);
 		},
 		async executeCommand(pluginId, name, context) {
@@ -1926,16 +1685,7 @@ export const createPluginRuntime = (
 						sessionStates.delete(sessionId);
 					}
 				}
-				for (const [sessionId, binding] of pluginUIHosts) {
-					pluginUIHosts.delete(sessionId);
-					closePluginUIHandles(sessionId, binding);
-				}
-				forEachPluginUIHost((host) => {
-					for (const plugin of plugins) {
-						host.clearPlugin?.(plugin.id);
-					}
-				});
-				pluginUIHostReferences.clear();
+				sessionUI.close(plugins.map(({ id }) => id));
 				await shutdownStartedPlugins();
 			})();
 			shutdownPromise = closing;

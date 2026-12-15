@@ -488,13 +488,6 @@ test("an invalid RPC widget update cannot corrupt cleanup of its prior valid val
 	handle.ui.setWidget("progress", ["valid value"], {
 		placement: "belowEditor",
 	});
-	host.update?.({
-		key: "progress",
-		placement: "invalid" as "aboveEditor",
-		pluginId,
-		type: "widget",
-		value: ["external invalid value"],
-	});
 	handle.ui.setWidget("progress", ["invalid value"], {
 		placement: "invalid" as "aboveEditor",
 	});
@@ -1021,6 +1014,120 @@ test("RPC without a negotiated UI capability uses the documented no-op defaults"
 	unsupportedPluginUI.setTitle("ignored");
 	unsupportedPluginUI.notify("No client UI");
 	expect(customFactoryCalls).toBe(0);
+});
+
+test("RPC clients receive UI set at Session start after the Session response, and its reset on a switch", async () => {
+	const workspace = await fs.mkdtemp(
+		path.join("/tmp", "wincode-rpc-ui-start-")
+	);
+	const model: ProviderModel = {
+		capabilities: ["reasoning", "text", "tools"],
+		modelId: "gpt-5.6-luna",
+		protocolId: "fake-e2e-provider",
+		providerId: "openai",
+		reasoningEfforts: ["high"],
+	};
+	let starts = 0;
+	const pluginRuntime = createPluginRuntime(
+		[
+			{
+				commands: [],
+				id: "rpc_ui_start",
+				onSessionStart: ({ ui }) => {
+					starts += 1;
+					ui.setStatus("session", `started ${starts}`);
+				},
+				sourcePath: path.join(workspace, "rpc-ui-start-plugin.ts"),
+				tools: [],
+				workspace,
+			},
+		],
+		[]
+	);
+	const assembly = await openSessionServices({
+		policy: {
+			cwd: workspace,
+			databasePath: path.join(workspace, "sessions.sqlite"),
+			plugins: { paths: [] },
+			workspace,
+		},
+		sources: {
+			createProviderCollection: () =>
+				createFakeProviderCollection(createFakeProviderRecorder(), model),
+			pluginRuntime: () => pluginRuntime,
+		},
+	});
+	const responses = new Map(
+		["initialize", "first", "second"].map((id) => [
+			id,
+			Promise.withResolvers<void>(),
+		])
+	);
+	const timeline: unknown[] = [];
+	const send = (
+		id: string,
+		method: string,
+		params: Record<string, unknown>
+	): Uint8Array =>
+		new TextEncoder().encode(
+			`${JSON.stringify({ id, jsonrpc: "2.0", method, params })}\n`
+		);
+	const createSession = (id: string): Uint8Array =>
+		send(id, "session/create", {
+			initialSubmission: { text: "Start this Session." },
+			selection: {
+				agentId: "build",
+				model: { modelId: model.modelId, providerId: model.providerId },
+				thinkingLevel: "high",
+			},
+		});
+	const input = (async function* (): AsyncGenerator<Uint8Array> {
+		yield send("initialize", "initialize", {
+			capabilities: { pluginUi: { version: 1 } },
+			clientInfo: { name: "rpc-plugin-ui-start" },
+			cwd: workspace,
+			protocolVersion: 4,
+		});
+		await responses.get("initialize")?.promise;
+		yield createSession("first");
+		await responses.get("first")?.promise;
+		yield createSession("second");
+		await responses.get("second")?.promise;
+		yield send("shutdown", "server/shutdown", {});
+	})();
+	try {
+		const exitCode = await runRpc({
+			composeServices: async () => assembly,
+			input,
+			stderr: { write: () => undefined },
+			stdout: {
+				write: (text) => {
+					const emitted = JSON.parse(text) as RpcFrame;
+					if (emitted.method === "plugin/ui/update") {
+						timeline.push((emitted.params as PluginUIUpdate).value);
+					}
+					if (emitted.id === "first" || emitted.id === "second") {
+						timeline.push(
+							emitted.error === undefined ? emitted.id : emitted.error
+						);
+					}
+					responses.get(String(emitted.id))?.resolve();
+				},
+			},
+		});
+
+		expect(exitCode).toBe(0);
+		expect(timeline.slice(0, 5)).toEqual([
+			"first",
+			"started 1",
+			"second",
+			null,
+			"started 2",
+		]);
+	} finally {
+		await Promise.all([assembly.shutdown(), pluginRuntime.shutdown()]);
+		await fs.rm(workspace, { force: true, recursive: true });
+	}
 });
 
 test("RPC Plugin requests and data updates stay React-free without pausing the Agent", async () => {

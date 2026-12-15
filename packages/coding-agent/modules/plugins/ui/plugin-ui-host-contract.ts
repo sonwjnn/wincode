@@ -44,5 +44,4 @@ export type PluginUIHostBinding = Readonly<{
 		beginPrompt: (kind: PluginUIPromptKind, title: string) => () => void,
 		invocation: "command" | "event"
 	) => PluginUIHandle;
-	update?: (update: PluginUIUpdate) => void;
 }>;

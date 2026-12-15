@@ -28,7 +28,6 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
-import { getInteractivePluginRuntime } from "@/shared/runtime-context";
 import type { DialogContextValue } from "../../../shared/providers/dialog/dialog-provider";
 import {
 	useDialog,
@@ -78,7 +77,7 @@ import type {
 	PluginUIWidgetPlacement,
 } from "../public";
 import { PluginUICustomError } from "../public";
-import type { PluginRuntime } from "../runtime";
+import { normalizeAutocompleteTriggerCharacters } from "./plugin-autocomplete";
 import {
 	createPluginUIContributionStore,
 	EMPTY_PLUGIN_UI_CHROME,
@@ -618,7 +617,6 @@ const CUSTOM_UI_KEYBINDINGS = Object.freeze({
 
 type PluginUICustomPresentationProps = Readonly<{
 	children: ReactNode;
-	pluginRuntime?: PluginRuntime;
 	sessionId: string;
 }>;
 
@@ -636,37 +634,8 @@ type PluginUICustomPresentationLayerProps = Readonly<{
 const CUSTOM_UI_OVERLAY_MAX_WIDTH = 80;
 const CUSTOM_UI_OVERLAY_MAX_HEIGHT = 24;
 const CUSTOM_UI_OVERLAY_MARGIN = 2;
-const AUTOCOMPLETE_INVALID_TRIGGER_PATTERN = /[\s\p{C}]/u;
 const AUTOCOMPLETE_WHITESPACE_PATTERN = /\s/;
 const PLUGIN_UI_OVERLAY_PERCENT_PATTERN = /^(?:\d+(?:\.\d+)?|\.\d+)%$/;
-
-const normalizeAutocompleteTriggerCharacters = (
-	options: PluginAutocompleteProviderOptions | undefined
-): readonly string[] | undefined => {
-	const characters = options?.triggerCharacters;
-	if (characters === undefined) {
-		return;
-	}
-	if (!Array.isArray(characters) || characters.length === 0) {
-		throw new TypeError("triggerCharacters must be a nonempty character list.");
-	}
-	const normalized = new Set<string>();
-	for (const character of characters) {
-		if (
-			typeof character !== "string" ||
-			[...character].length !== 1 ||
-			AUTOCOMPLETE_INVALID_TRIGGER_PATTERN.test(character) ||
-			character === "/" ||
-			character === "@"
-		) {
-			throw new TypeError(
-				"Each autocomplete trigger must be one printable non-whitespace character other than / or @."
-			);
-		}
-		normalized.add(character);
-	}
-	return Object.freeze([...normalized]);
-};
 
 const matchesAutocompleteTrigger = (
 	context: PluginAutocompleteContext,
@@ -1090,14 +1059,15 @@ const getSessionCustomUIRequest = (
 ): PluginUICustomHostRequest | null =>
 	request?.sessionId === sessionId ? request : null;
 
-/** Mounts host-mediated custom UI without taking ownership of the renderer. */
+/**
+ * Renders custom UI for a Session whose host `SessionSurface` already bound.
+ * Binding here too would discard what Plugins set at Session start.
+ */
 export function PluginUICustomPresentation({
 	children,
-	pluginRuntime: providedPluginRuntime,
 	sessionId,
 }: PluginUICustomPresentationProps) {
 	const host = useOptionalPluginUIHost();
-	const pluginRuntime = providedPluginRuntime ?? getInteractivePluginRuntime();
 	const request = useSyncExternalStore(
 		host?.subscribeCustomUI ?? EMPTY_PLUGIN_CUSTOM_UI.subscribe,
 		host?.getCustomUI ?? EMPTY_PLUGIN_CUSTOM_UI.get,
@@ -1152,13 +1122,6 @@ export function PluginUICustomPresentation({
 			activeRequest.fail(customBoundsResolution.error);
 		}
 	}, [activeRequest, customBoundsResolution]);
-
-	useEffect(() => {
-		if (host === null || pluginRuntime === undefined) {
-			return;
-		}
-		return pluginRuntime.bindPluginUIHost(sessionId, host);
-	}, [host, pluginRuntime, sessionId]);
 
 	useLayoutEffect(() => {
 		if (

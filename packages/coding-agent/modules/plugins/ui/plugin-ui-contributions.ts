@@ -139,7 +139,6 @@ export type PluginUIContributionStore = Readonly<{
 		publish: PluginUIUpdateSink,
 		sessionId?: string
 	) => PluginUIUpdateControls;
-	applyUpdate: (update: PluginUIUpdate) => boolean;
 	clearView: (sessionId: string, pluginId: string) => readonly PluginUIUpdate[];
 	close: () => void;
 	getActiveEditor: (sessionId: string) => PluginEditorComponent | undefined;
@@ -568,46 +567,6 @@ export const createPluginUIContributionStore =
 			publishTitle();
 			return true;
 		};
-		const applyStatusUpdate = (
-			update: Extract<PluginUIUpdate, { type: "status" }>
-		): void => {
-			const view = viewFor("rpc");
-			let values = view.statuses.get(update.pluginId);
-			if (update.value === null) {
-				if (values?.delete(update.key) !== true) {
-					return;
-				}
-				removeEmptyOwner(view.statuses, update.pluginId);
-			} else {
-				if (values === undefined) {
-					values = new Map();
-					view.statuses.set(update.pluginId, values);
-				}
-				values.set(update.key, update.value);
-			}
-			removeEmptyView("rpc", view);
-			publish("rpc");
-		};
-		const applyWidgetUpdate = (
-			update: Extract<PluginUIUpdate, { type: "widget" }>
-		): void => {
-			const view = viewFor("rpc");
-			let values = view.widgets.get(update.pluginId);
-			if (update.value === null) {
-				if (values?.delete(update.key) !== true) {
-					return;
-				}
-				removeEmptyOwner(view.widgets, update.pluginId);
-			} else {
-				if (values === undefined) {
-					values = new Map();
-					view.widgets.set(update.pluginId, values);
-				}
-				setWidgetValue(values, update.key, update.value, update.placement);
-			}
-			removeEmptyView("rpc", view);
-			publish("rpc");
-		};
 		const setFooter = (
 			pluginId: string,
 			component: PluginUIFooterComponent | undefined
@@ -655,17 +614,6 @@ export const createPluginUIContributionStore =
 					sessions.set(sessionId, keys);
 				}
 				return createPluginUIUpdateControls(pluginId, publish, keys);
-			},
-			applyUpdate(update) {
-				if (update.type === "title") {
-					return setTitle(update.pluginId, update.value ?? undefined);
-				}
-				if (update.type === "status") {
-					applyStatusUpdate(update);
-				} else {
-					applyWidgetUpdate(update);
-				}
-				return true;
 			},
 			// Keep the plugin-wide reset sequence centralized so protocol reset order stays stable.
 			// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: the reset coordinates all owner-scoped contribution surfaces.

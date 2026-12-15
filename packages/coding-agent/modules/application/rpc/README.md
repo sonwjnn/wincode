@@ -76,6 +76,8 @@ type PluginUIUpdate =
   | { type: "title"; pluginId: string; value: string | null };
 ```
 
+When a Session opens, the server sends what its Plugins have already set, including in `onSessionStart`. These updates follow the response to the request that opened the Session. On a switch, the previous Session's values are cleared first (`value: null`), then the new Session's values arrive.
+
 `null` clears/restores the corresponding default. Producers default widget placement to `aboveEditor`. These data contracts do not require a React component contribution; the host maps each update to the client protocol without changing Session or Agent state. Title is host-wide: the last non-null update owns it, and an old owner's clear cannot reset a later owner's title. Disabling/unloading a Plugin or closing its Session UI host sends reset updates for that Plugin's active status, widgets, and current title; cleanup does not clear another Plugin's contributions.
 
 The `sequence` value is monotonically increasing across server notifications and UI requests. Frames are written in sequence order. UI responses are correlated by request ID, not by sequence.
