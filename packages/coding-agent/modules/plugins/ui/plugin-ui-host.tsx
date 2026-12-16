@@ -93,6 +93,7 @@ import type {
 	PluginUIOwner as PluginUIOwnerType,
 } from "./plugin-ui-host-contract";
 import {
+	admitPluginUIRequest,
 	createPluginUIRequestScope,
 	type PluginUIRequest,
 	type PluginUIRequestScope,
@@ -1354,15 +1355,6 @@ const unsupportedThemeChange = (error: string): PluginThemeChangeResult => ({
 const getPluginUIDialogTitle = (title: string, seconds?: number): string =>
 	seconds === undefined ? title : `${title} (${seconds}s)`;
 
-const getPluginUIDialogTimeoutError = (
-	options: PluginUIDialogOptions | undefined
-): RangeError | undefined => {
-	const timeout = options?.timeout;
-	return timeout !== undefined && (!Number.isFinite(timeout) || timeout < 0)
-		? new RangeError("Plugin UI timeout must be a finite non-negative number.")
-		: undefined;
-};
-
 const schedulePluginUIDialogTimers = (
 	deadline: number | undefined,
 	onExpire: () => void,
@@ -1690,17 +1682,12 @@ const createPluginUIHost = ({
 				options: PluginUIDialogOptions | undefined,
 				createContent: (resolve: (value: Value) => void) => ReactNode
 			): Promise<Value> => {
-				const signal = options?.signal;
-				if (closed || signal?.aborted) {
+				const admission = admitPluginUIRequest(closed, options);
+				if (admission.kind === "default") {
 					return Promise.resolve(defaultValue);
 				}
-				const timeoutError = getPluginUIDialogTimeoutError(options);
-				if (timeoutError !== undefined) {
-					return Promise.reject(timeoutError);
-				}
-				const timeout = options?.timeout;
-				if (timeout === 0) {
-					return Promise.resolve(defaultValue);
+				if (admission.kind === "reject") {
+					return Promise.reject(admission.error);
 				}
 
 				return openPluginUIDialogRequest({
