@@ -1,22 +1,13 @@
 import {
 	type AgentTurnId,
 	agentIdSchema,
-	SESSION_RECORD_VERSION,
 	type SessionRecord,
-	type SessionRecordId,
 	toAgentTurnId,
 	toSessionMessageId,
 	toSessionRecordId,
 } from "@wincode/agent-core";
 import { modelUsageSchema } from "@wincode/ai";
-import {
-	isArray,
-	isNull,
-	isUndefined,
-	omitUndefined,
-	pickTruthy,
-} from "@wincode/utils";
-import { randomUUIDv7 } from "bun";
+import { isNull, omitUndefined, pickTruthy } from "@wincode/utils";
 import {
 	and,
 	asc,
@@ -38,7 +29,6 @@ import {
 } from "@/modules/providers/provider-model-selection";
 import type { EditMode } from "@/modules/tools";
 import {
-	type CompactionId,
 	type SessionId,
 	toCompactionId,
 	toSessionId,
@@ -50,12 +40,9 @@ import {
 	attachmentIdSchema,
 	attachmentReferenceSchema,
 } from "../attachment-reference";
-import type {
-	AppendSessionCompactionInput,
-	SessionCompaction,
-} from "../compaction/types";
+import type { SessionCompaction } from "../compaction/types";
 import type { SessionContextEdit } from "../context-edits";
-import { type SessionMessage, withSubmissionStatus } from "../message";
+import type { SessionMessage } from "../message";
 import { restorePastedTextMarkers } from "../pasted-text";
 import type { Session } from "../session-pagination-types";
 import type {
@@ -66,7 +53,7 @@ import type {
 import type { SessionAttachmentStore } from "./attachment-store";
 import { isLegacyImagePart } from "./attachment-store";
 import { createDatabase, type SessionDatabase } from "./client";
-import { resolveLocalSessionLogRoot, resolveLocalSnapshotRoot } from "./path";
+import { resolveLocalSnapshotRoot } from "./path";
 import {
 	createProjectedSessionStore as buildProjectedSessionStore,
 	type ProjectedSessionDependencies,
@@ -93,10 +80,7 @@ import {
 	sessionUsageEntry,
 	sessionWorkspace,
 } from "./schema";
-import type {
-	CreateSessionUsageEntryInput,
-	SessionUsageEntry,
-} from "./session-catalog";
+import type { SessionUsageEntry } from "./session-catalog";
 import {
 	type SessionForkedPayload,
 	type SessionJsonlProjection,
@@ -104,10 +88,6 @@ import {
 	sessionProjectionBlocked,
 } from "./session-jsonl-codec";
 import { createSessionJsonlProjection } from "./session-jsonl-projection";
-import type {
-	CreateSessionInput,
-	UpdateSessionInput,
-} from "./session-lifecycle";
 import { UNTITLED_SESSION_TITLE } from "./session-lifecycle";
 import {
 	type SessionCatalogPageCursor,
@@ -124,22 +104,12 @@ import {
 	getSessionRecordStatisticsValidationError,
 	getSessionRecordValidationError,
 	SessionRecordInvariantError,
-	toDurableSessionMessageRecord,
 } from "./session-record";
-import type {
-	CommitSessionRecordInput,
-	UpdateSessionSubmissionInput,
-} from "./session-records";
-import { acquireSessionWriterLock } from "./session-writer-lock";
 import {
 	createDrizzleFileObservationStore,
 	type FileObservationClock,
 } from "./versioned-editing-store";
 
-const createSessionId = (): SessionId => toSessionId(randomUUIDv7());
-const createCompactionId = (): CompactionId => toCompactionId(randomUUIDv7());
-const createSessionRecordId = (): SessionRecordId =>
-	toSessionRecordId(randomUUIDv7());
 const serializeJson = <T>(value: T): SerializedJson<T> =>
 	value as SerializedJson<T>;
 const promptHistoryFileSchema = z
@@ -475,7 +445,6 @@ export type DrizzleSessionStoreOptions = {
 	attachmentStore?: SessionAttachmentStore;
 	clock?: FileObservationClock;
 	operationalDatabase?: SessionDatabase;
-	sessionLogRoot?: string;
 	snapshotRoot?: string;
 	workspaceRoot?: string;
 };
@@ -536,22 +505,6 @@ const assertSessionBinding = (
 	}
 };
 
-const deriveSessionTitle = (messages: SessionMessage[]): string => {
-	for (const message of messages) {
-		if (message.role !== "user" || !isArray(message.parts)) {
-			continue;
-		}
-
-		for (const part of message.parts) {
-			if (part.type === "text" && part.text.trim()) {
-				return part.text.trim();
-			}
-		}
-	}
-
-	return UNTITLED_SESSION_TITLE;
-};
-
 const toSession = (row: SessionRow): Session => {
 	const model = normalizeProviderModelSelection(row.modelJson) ?? undefined;
 	return {
@@ -566,20 +519,6 @@ const toSession = (row: SessionRow): Session => {
 		}),
 	};
 };
-const toSessionRecordModel = (
-	model: Pick<
-		SessionRecord["model"],
-		"modelId" | "pluginProviderSource" | "providerId"
-	>,
-	thinkingLevel: SessionRecord["model"]["thinkingLevel"]
-): SessionRecord["model"] => ({
-	modelId: model.modelId,
-	providerId: model.providerId,
-	...omitUndefined({
-		pluginProviderSource: model.pluginProviderSource,
-		thinkingLevel,
-	}),
-});
 const toSessionUsageEntry = (row: SessionUsageEntryRow): SessionUsageEntry => {
 	if (row.kind !== "cache-warm" && row.kind !== "compaction-summary") {
 		throw new Error(`Unsupported Session Usage Entry kind: ${row.kind}`);
@@ -616,182 +555,6 @@ const toSessionRecord = (row: SessionRecordRow): SessionRecord => {
 	}
 	return record as unknown as SessionRecord;
 };
-const appendCompaction = (
-	db: SessionDatabase,
-	operationalDb: SessionDatabase,
-	workspaceId: WorkspaceId,
-	input: AppendSessionCompactionInput
-): SessionCompaction => {
-	assertSessionBinding(operationalDb, workspaceId, input.sessionId);
-	return db.transaction((tx) => {
-		const sessionRow = tx
-			.select({ id: session.id })
-			.from(session)
-			.where(eq(session.id, input.sessionId))
-			.get();
-		if (!sessionRow) {
-			throw new Error("Session not found");
-		}
-
-		const latest = tx
-			.select({ sequence: sessionCompaction.sequence })
-			.from(sessionCompaction)
-			.where(eq(sessionCompaction.sessionId, input.sessionId))
-			.orderBy(desc(sessionCompaction.sequence))
-			.limit(1)
-			.get();
-		const sequence = (latest?.sequence ?? 0) + 1;
-		const id = input.id ?? createCompactionId();
-		const createdAt = input.createdAt ?? new Date();
-		const completedAt = input.completedAt ?? createdAt;
-		const row = {
-			completedAt,
-			createdAt,
-			firstKeptAssistantPartIndex: input.firstKeptAssistantPartIndex ?? null,
-			firstKeptUiMessageId: input.firstKeptUiMessageId,
-			summarizationThinkingLevel: input.summarizationThinkingLevel ?? null,
-			focus: input.focus ?? null,
-			id,
-			priorCompactionId: input.priorCompactionId ?? null,
-			sequence,
-			sessionId: input.sessionId,
-			sourceSequence: 0,
-			summarizationModelJson: serializeJson(input.summarizationModel),
-			summarizationUsageJson: serializeJson(input.summarizationUsage ?? null),
-			summaryJson: serializeJson(input.summary),
-			throughMessageUiId: input.throughMessageUiId,
-			estimatedTokensAfter: input.estimatedTokensAfter,
-			tokensBefore: input.tokensBefore,
-			trigger: input.trigger,
-		};
-		tx.insert(sessionCompaction).values(row).run();
-		return toSessionCompaction(row);
-	});
-};
-
-const writeSessionRecordCheckpoint = (
-	db: SessionDatabase,
-	operationalDb: SessionDatabase,
-	workspaceId: WorkspaceId,
-	{
-		sessionModel,
-		sessionThinkingLevel,
-		record,
-		sessionId,
-	}: CommitSessionRecordInput
-): void => {
-	const validationError = getSessionRecordValidationError(record);
-	if (!isNull(validationError)) {
-		throw new SessionRecordInvariantError(
-			`Invalid Session Record: ${validationError}`,
-			{ cause: new Error(validationError) }
-		);
-	}
-	const modelJson = serializeJson(
-		toSessionRecordModel(record.model, record.model.thinkingLevel)
-	);
-	assertSessionBinding(operationalDb, workspaceId, sessionId);
-	db.transaction((tx) => {
-		const sessionRow = tx
-			.select({ id: session.id })
-			.from(session)
-			.where(eq(session.id, sessionId))
-			.get();
-		if (!sessionRow) {
-			throw new Error("Session not found");
-		}
-
-		const latest = tx
-			.select({ position: sessionRecord.position })
-			.from(sessionRecord)
-			.where(eq(sessionRecord.sessionId, sessionId))
-			.orderBy(desc(sessionRecord.position))
-			.limit(1)
-			.get();
-		const now = new Date();
-		const sessionRecordValues: typeof sessionRecord.$inferInsert = {
-			createdAt: now,
-			agentId: record.agentId,
-			messagesJson: serializeJson([...record.messages]),
-			modelJson,
-			outcomeJson: serializeJson(record.outcome),
-			position: (latest?.position ?? -1) + 1,
-			recordId: record.id,
-			sessionId,
-			turnId: record.turnId,
-			version: record.version,
-		};
-		tx.insert(sessionRecord).values(sessionRecordValues).run();
-
-		tx.update(session)
-			.set({
-				lastMessageAt: now,
-				...(isUndefined(sessionModel)
-					? {}
-					: {
-							modelJson: serializeJson(sessionModel),
-							thinkingLevel: sessionThinkingLevel ?? null,
-						}),
-				updatedAt: now,
-			})
-			.where(eq(session.id, sessionId))
-			.run();
-	});
-};
-const writeSessionUsageEntry = (
-	db: SessionDatabase,
-	operationalDb: SessionDatabase,
-	workspaceId: WorkspaceId,
-	input: CreateSessionUsageEntryInput
-): SessionUsageEntry => {
-	const createdAt = input.createdAt ?? new Date();
-	const usage = modelUsageSchema.parse(input.usage);
-	assertSessionBinding(operationalDb, workspaceId, input.sessionId);
-	return db.transaction((tx) => {
-		const sessionRow = tx
-			.select({ id: session.id })
-			.from(session)
-			.where(eq(session.id, input.sessionId))
-			.get();
-		if (!sessionRow) {
-			throw new Error("Session not found");
-		}
-		tx.insert(sessionUsageEntry)
-			.values({
-				compactionId: input.compactionId ?? null,
-				costUsd: input.costUsd,
-				createdAt,
-				id: input.id,
-				kind: input.kind,
-				modelJson: serializeJson(input.model),
-				sessionId: input.sessionId,
-				usageJson: serializeJson(usage),
-			})
-			.onConflictDoNothing()
-			.run();
-		const row = tx
-			.select()
-			.from(sessionUsageEntry)
-			.where(eq(sessionUsageEntry.id, input.id))
-			.get();
-		if (row === undefined) {
-			throw new Error("Session Usage Entry could not be persisted.");
-		}
-		const persisted = toSessionUsageEntry(row);
-		if (
-			persisted.sessionId !== input.sessionId ||
-			persisted.kind !== input.kind ||
-			persisted.compactionId !== input.compactionId ||
-			persisted.costUsd !== input.costUsd ||
-			!Bun.deepEquals(persisted.model, input.model, true) ||
-			!Bun.deepEquals(persisted.usage, usage, true)
-		) {
-			throw new Error("Session Usage Entry identity was reused with new data.");
-		}
-		return persisted;
-	});
-};
-
 const readSessionUsageEntries = (
 	db: SessionDatabase,
 	operationalDb: SessionDatabase,
@@ -808,82 +571,6 @@ const readSessionUsageEntries = (
 		.orderBy(asc(sessionUsageEntry.createdAt), asc(sessionUsageEntry.id))
 		.all()
 		.map(({ entry }) => toSessionUsageEntry(entry));
-};
-
-const updateSessionSubmissionCheckpoint = (
-	db: SessionDatabase,
-	operationalDb: SessionDatabase,
-	workspaceId: WorkspaceId,
-	input: UpdateSessionSubmissionInput
-): void => {
-	if (input.status === "failed" && !input.failure) {
-		throw new Error("A failed Submission requires a failure reason.");
-	}
-	assertSessionBinding(operationalDb, workspaceId, input.sessionId);
-	db.transaction((tx) => {
-		const row = tx
-			.select({ record: sessionRecord })
-			.from(sessionRecord)
-			.where(
-				and(
-					eq(sessionRecord.recordId, input.recordId),
-					eq(sessionRecord.sessionId, input.sessionId)
-				)
-			)
-			.get();
-		if (row === undefined) {
-			throw new Error("Steered Session Record not found.");
-		}
-		const record = toSessionRecord(row.record);
-		if (record.outcome.kind !== "user") {
-			throw new SessionRecordInvariantError(
-				"Only a user Submission Record can change processing state."
-			);
-		}
-		const messageIndex = record.messages.findIndex(
-			(message) => message.role === "user" && message.id === input.messageId
-		);
-		const message = record.messages[messageIndex];
-		if (
-			message === undefined ||
-			message.metadata?.submissionId !== input.submissionId
-		) {
-			throw new SessionRecordInvariantError(
-				"Steered Session Record identity does not match the Submission."
-			);
-		}
-		const updatedMessage = withSubmissionStatus(message, {
-			failure: input.failure,
-			status: input.status,
-			submissionId: input.submissionId,
-		});
-		const messages = [...record.messages];
-		messages[messageIndex] = updatedMessage;
-		const validationError = getSessionRecordValidationError({
-			...record,
-			messages,
-		});
-		if (!isNull(validationError)) {
-			throw new SessionRecordInvariantError(
-				`Invalid Submission state update: ${validationError}`,
-				{ cause: new Error(validationError) }
-			);
-		}
-		const updated = tx
-			.update(sessionRecord)
-			.set({ messagesJson: serializeJson(messages) })
-			.where(
-				and(
-					eq(sessionRecord.recordId, input.recordId),
-					eq(sessionRecord.sessionId, input.sessionId)
-				)
-			)
-			.returning({ recordId: sessionRecord.recordId })
-			.get();
-		if (updated === undefined) {
-			throw new Error("Steered Session Record update was not applied.");
-		}
-	});
 };
 
 const readSessionRecordRows = (
@@ -1948,10 +1635,6 @@ export const createDrizzleSessionStore = (
 ): DrizzleSessionStore => {
 	const db = database ?? createDatabase().db;
 	const operationalDb = options.operationalDatabase ?? db;
-	const sessionLogRoot =
-		options.sessionLogRoot ??
-		resolveLocalSessionLogRoot(operationalDb.$client.filename);
-
 	const snapshotRoot =
 		options.snapshotRoot ??
 		resolveLocalSnapshotRoot(operationalDb.$client.filename);
@@ -2234,106 +1917,12 @@ export const createDrizzleSessionStore = (
 			}),
 		...projectedSessionReads,
 		jsonlProjection,
-		appendCompaction: (input) =>
-			Promise.resolve(appendCompaction(db, operationalDb, workspace.id, input)),
 		promptHistory: {
 			getPromptHistory: () => promptHistoryOperations.migrate(),
 			recordPrompt: async (entry) => {
 				await promptHistoryOperations.record(entry);
 			},
 		},
-		createSession: async ({
-			createdAt,
-			id: requestedId,
-			initialRecord,
-			agent,
-			message,
-			model,
-			turnId,
-			thinkingLevel,
-		}: CreateSessionInput) => {
-			const durableMessage = toDurableSessionMessageRecord(message);
-			if (isUndefined(durableMessage) || durableMessage.role !== "user") {
-				throw new Error("Initial session message has no durable parts.");
-			}
-			const id = requestedId ?? createSessionId();
-			const now = createdAt ?? new Date();
-			const recordModel = toSessionRecordModel(
-				initialRecord?.model ?? message.metadata?.model ?? model,
-				initialRecord?.model.thinkingLevel ??
-					message.metadata?.thinkingLevel ??
-					thinkingLevel
-			);
-
-			operationalDb
-				.insert(localSessionBinding)
-				.values({ sessionId: id, workspaceId: workspace.id })
-				.run();
-			db.transaction((tx) => {
-				tx.insert(session)
-					.values({
-						createdAt: now,
-						id,
-						lastMessageAt: now,
-						modelJson: serializeJson(model),
-						pinned: false,
-						title: deriveSessionTitle([message]),
-						updatedAt: now,
-						thinkingLevel,
-					})
-					.run();
-				tx.insert(sessionRecord)
-					.values({
-						agentId: agent,
-						createdAt: now,
-						messagesJson: serializeJson(
-							initialRecord?.messages ?? [durableMessage]
-						),
-						modelJson: serializeJson(recordModel),
-						outcomeJson: serializeJson(
-							initialRecord?.outcome ?? { kind: "user" }
-						),
-						position: 0,
-						recordId: initialRecord?.id ?? createSessionRecordId(),
-						sessionId: id,
-						turnId: initialRecord?.turnId ?? turnId,
-						version: initialRecord?.version ?? SESSION_RECORD_VERSION,
-					})
-					.run();
-			});
-
-			return { id };
-		},
-		createSessionUsageEntry: async (input) =>
-			writeSessionUsageEntry(db, operationalDb, workspace.id, input),
-		createEmptySession: async ({
-			createdAt,
-			id = createSessionId(),
-			model,
-			thinkingLevel,
-		}) => {
-			const now = createdAt ?? new Date();
-			operationalDb
-				.insert(localSessionBinding)
-				.values({ sessionId: id, workspaceId: workspace.id })
-				.run();
-			db.transaction((tx) => {
-				tx.insert(session)
-					.values({
-						createdAt: now,
-						id,
-						lastMessageAt: null,
-						modelJson: model === undefined ? undefined : serializeJson(model),
-						pinned: false,
-						title: UNTITLED_SESSION_TITLE,
-						updatedAt: now,
-						thinkingLevel,
-					})
-					.run();
-			});
-			return { id };
-		},
-
 		markSessionDeleted,
 		deleteSession: async (sessionId: SessionId) => {
 			await assertRecoveryResolvedForSessionDeletion(sessionId);
@@ -2401,50 +1990,6 @@ export const createDrizzleSessionStore = (
 			}
 		},
 
-		commitSessionRecord: async ({
-			sessionModel,
-			sessionThinkingLevel,
-			record,
-			sessionId,
-		}) => {
-			writeSessionRecordCheckpoint(db, operationalDb, workspace.id, {
-				sessionModel,
-				sessionThinkingLevel,
-				record,
-				sessionId,
-			});
-		},
-		updateSessionSubmission: async (input) =>
-			updateSessionSubmissionCheckpoint(db, operationalDb, workspace.id, input),
-		acquireSessionWriter: (sessionId, writerOptions) =>
-			acquireSessionWriterLock(sessionLogRoot, sessionId, writerOptions),
-		setEditMode: async (sessionId: SessionId, mode: EditMode) => {
-			assertSessionBinding(operationalDb, workspace.id, sessionId);
-			db.transaction((tx) => {
-				tx.update(session)
-					.set({ editMode: mode, updatedAt: new Date() })
-					.where(eq(session.id, sessionId))
-					.run();
-			});
-		},
-
-		updateSession: (sessionId: SessionId, data: UpdateSessionInput) => {
-			assertSessionBinding(operationalDb, workspace.id, sessionId);
-			db.transaction((tx) => {
-				tx.update(session)
-					.set({
-						updatedAt: new Date(),
-						...omitUndefined({
-							title: data.title,
-							pinned: data.pinned,
-						}),
-					})
-					.where(eq(session.id, sessionId))
-					.run();
-			});
-
-			return Promise.resolve();
-		},
 		fileObservationStore,
 	};
 };

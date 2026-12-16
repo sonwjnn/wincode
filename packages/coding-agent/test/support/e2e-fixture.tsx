@@ -207,7 +207,6 @@ export const createE2eStore = (): SessionStorage => {
 	const projectionStore = createDrizzleSessionStore(projection.db, {
 		attachmentStore,
 		operationalDatabase: operational.db,
-		sessionLogRoot: logRoot,
 		workspaceRoot: process.cwd(),
 	});
 	return createSessionJsonlStore(projectionStore, logRoot, attachmentStore);

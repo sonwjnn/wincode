@@ -168,7 +168,6 @@ const createSessionJsonlTestPersistence = (
 	const projectionStore = createDrizzleSessionStore(projection.db, {
 		attachmentStore,
 		operationalDatabase: operational.db,
-		sessionLogRoot: logRoot,
 		workspaceRoot,
 	});
 	const store = buildSessionJsonlStore(
@@ -6104,7 +6103,6 @@ try {
 		const projectionStore = createDrizzleSessionStore(projection.db, {
 			attachmentStore: attachments,
 			operationalDatabase: operational.db,
-			sessionLogRoot: logRoot,
 			workspaceRoot: workspace,
 		});
 		const store = createSessionJsonlStore(
@@ -6213,7 +6211,6 @@ try {
 		const projectionStore = createDrizzleSessionStore(projection.db, {
 			attachmentStore: attachments,
 			operationalDatabase: operational.db,
-			sessionLogRoot: logRoot,
 			workspaceRoot: workspace,
 		});
 		const store = createSessionJsonlStore(
@@ -6305,7 +6302,6 @@ try {
 		const projectionStore = createDrizzleSessionStore(projection.db, {
 			attachmentStore: attachments,
 			operationalDatabase: operational.db,
-			sessionLogRoot: logRoot,
 			workspaceRoot: workspace,
 		});
 		const store = createSessionJsonlStore(
@@ -6483,7 +6479,6 @@ describe("Catalog discovery, writer lock, and replay readers", () => {
 		const store = createSessionJsonlStore(
 			createDrizzleSessionStore(projection.db, {
 				operationalDatabase: operational.db,
-				sessionLogRoot: logRoot,
 				workspaceRoot: workspace,
 			}),
 			logRoot
@@ -6539,7 +6534,6 @@ describe("Catalog discovery, writer lock, and replay readers", () => {
 		const store = createSessionJsonlStore(
 			createDrizzleSessionStore(projection.db, {
 				operationalDatabase: operational.db,
-				sessionLogRoot: logRoot,
 				workspaceRoot: workspace,
 			}),
 			logRoot
@@ -6589,7 +6583,6 @@ describe("Catalog discovery, writer lock, and replay readers", () => {
 		);
 		const projectionStore = createDrizzleSessionStore(projection.db, {
 			operationalDatabase: operational.db,
-			sessionLogRoot: logRoot,
 			workspaceRoot: workspace,
 		});
 		const firstStore = createSessionJsonlStore(projectionStore, logRoot);
@@ -6642,14 +6635,12 @@ describe("Catalog discovery, writer lock, and replay readers", () => {
 		);
 		const firstProjectionStore = createDrizzleSessionStore(projection.db, {
 			operationalDatabase: operational.db,
-			sessionLogRoot: logRoot,
 			workspaceRoot: workspace,
 		});
 		const secondProjectionStore = createDrizzleSessionStore(
 			secondProjection.db,
 			{
 				operationalDatabase: secondOperational.db,
-				sessionLogRoot: logRoot,
 				workspaceRoot: workspace,
 			}
 		);
@@ -6741,7 +6732,6 @@ describe("Catalog discovery, writer lock, and replay readers", () => {
 		const store = createSessionJsonlStore(
 			createDrizzleSessionStore(projection.db, {
 				operationalDatabase: operational.db,
-				sessionLogRoot: logRoot,
 				workspaceRoot: workspace,
 			}),
 			logRoot,
@@ -6816,7 +6806,6 @@ describe("Catalog discovery, writer lock, and replay readers", () => {
 		const firstStore = createSessionJsonlStore(
 			createDrizzleSessionStore(firstProjection.db, {
 				operationalDatabase: firstOperational.db,
-				sessionLogRoot: logRoot,
 				workspaceRoot: workspace,
 			}),
 			logRoot,
@@ -6825,7 +6814,6 @@ describe("Catalog discovery, writer lock, and replay readers", () => {
 		const secondStore = createSessionJsonlStore(
 			createDrizzleSessionStore(secondProjection.db, {
 				operationalDatabase: secondOperational.db,
-				sessionLogRoot: logRoot,
 				workspaceRoot: workspace,
 			}),
 			logRoot,
@@ -6908,7 +6896,6 @@ describe("Catalog discovery, writer lock, and replay readers", () => {
 		const firstStore = createSessionJsonlStore(
 			createDrizzleSessionStore(firstProjection.db, {
 				operationalDatabase: firstOperational.db,
-				sessionLogRoot: logRoot,
 				workspaceRoot: workspace,
 			}),
 			logRoot
@@ -6916,7 +6903,6 @@ describe("Catalog discovery, writer lock, and replay readers", () => {
 		const secondStore = createSessionJsonlStore(
 			createDrizzleSessionStore(secondProjection.db, {
 				operationalDatabase: secondOperational.db,
-				sessionLogRoot: logRoot,
 				workspaceRoot: otherWorkspace,
 			}),
 			logRoot
@@ -7094,7 +7080,6 @@ describe("Creation sync and indeterminate write recovery", () => {
 		};
 		const projectionStore = createDrizzleSessionStore(projection.db, {
 			operationalDatabase: operational.db,
-			sessionLogRoot: logRoot,
 			workspaceRoot: workspace,
 		});
 		const store = createSessionJsonlStore(projectionStore, logRoot, fileIo);
@@ -7141,7 +7126,6 @@ describe("Creation sync and indeterminate write recovery", () => {
 		};
 		const projectionStore = createDrizzleSessionStore(projection.db, {
 			operationalDatabase: operational.db,
-			sessionLogRoot: logRoot,
 			workspaceRoot: workspace,
 		});
 		const store = createSessionJsonlStore(projectionStore, logRoot, fileIo);
@@ -7380,7 +7364,6 @@ describe("Creation sync and indeterminate write recovery", () => {
 		};
 		const projectionStore = createDrizzleSessionStore(projection.db, {
 			operationalDatabase: operational.db,
-			sessionLogRoot: logRoot,
 			workspaceRoot: workspace,
 		});
 		const store = createSessionJsonlStore(projectionStore, logRoot, fileIo);
@@ -7451,7 +7434,6 @@ describe("Creation sync and indeterminate write recovery", () => {
 		};
 		const projectionStore = createDrizzleSessionStore(projection.db, {
 			operationalDatabase: operational.db,
-			sessionLogRoot: logRoot,
 			workspaceRoot: workspace,
 		});
 		const store = createSessionJsonlStore(projectionStore, logRoot, fileIo);
@@ -7529,7 +7511,6 @@ describe("Creation sync and indeterminate write recovery", () => {
 		};
 		const projectionStore = createDrizzleSessionStore(projection.db, {
 			operationalDatabase: operational.db,
-			sessionLogRoot: logRoot,
 			workspaceRoot: workspace,
 		});
 		const store = createSessionJsonlStore(projectionStore, logRoot, fileIo);
@@ -7704,7 +7685,6 @@ describe("Projection rebuild and migration", () => {
 		const logRoot = resolveLocalSessionLogRoot(databasePath);
 		const projectionStore = createDrizzleSessionStore(projection.db, {
 			operationalDatabase: operational.db,
-			sessionLogRoot: logRoot,
 			workspaceRoot: workspace,
 		});
 		const store = createSessionJsonlStore(projectionStore, logRoot);
@@ -9641,7 +9621,6 @@ describe("Projection barriers and writer authority", () => {
 		const concurrentStore = createSessionJsonlStore(
 			createDrizzleSessionStore(persistence.projection.db, {
 				operationalDatabase: persistence.operational.db,
-				sessionLogRoot: logRoot,
 				workspaceRoot: workspace,
 			}),
 			logRoot
@@ -9706,7 +9685,6 @@ describe("Projection barriers and writer authority", () => {
 		const firstStore = createSessionJsonlStore(
 			createDrizzleSessionStore(projection.db, {
 				operationalDatabase: operational.db,
-				sessionLogRoot: logRoot,
 				workspaceRoot: workspace,
 			}),
 			logRoot
@@ -9714,7 +9692,6 @@ describe("Projection barriers and writer authority", () => {
 		const secondStore = createSessionJsonlStore(
 			createDrizzleSessionStore(secondProjection.db, {
 				operationalDatabase: secondOperational.db,
-				sessionLogRoot: logRoot,
 				workspaceRoot: workspace,
 			}),
 			logRoot,
@@ -9791,7 +9768,6 @@ describe("Projection barriers and writer authority", () => {
 		const store = createSessionJsonlStore(
 			createDrizzleSessionStore(projection.db, {
 				operationalDatabase: operational.db,
-				sessionLogRoot: logRoot,
 				workspaceRoot: workspace,
 			}),
 			logRoot,
@@ -9976,7 +9952,6 @@ describe("Projection barriers and writer authority", () => {
 		const secondStore = createSessionJsonlStore(
 			createDrizzleSessionStore(persistence.projection.db, {
 				operationalDatabase: persistence.operational.db,
-				sessionLogRoot: logRoot,
 				workspaceRoot: workspace,
 			}),
 			logRoot
@@ -10561,7 +10536,6 @@ describe("Legacy timestamps and durable write recovery", () => {
 			createSessionJsonlStore(
 				createDrizzleSessionStore(projection.db, {
 					operationalDatabase: operational.db,
-					sessionLogRoot: logRoot,
 					workspaceRoot: workspace,
 				}),
 				logRoot,
@@ -10696,7 +10670,6 @@ describe("Legacy timestamps and durable write recovery", () => {
 		const logRoot = path.join(root, "projection-fault-logs");
 		const projectionStore = createDrizzleSessionStore(projection.db, {
 			operationalDatabase: operational.db,
-			sessionLogRoot: logRoot,
 			workspaceRoot: workspace,
 		});
 		const store = createSessionJsonlStore(projectionStore, logRoot);

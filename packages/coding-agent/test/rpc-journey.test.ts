@@ -374,7 +374,6 @@ test("raw JSONL drives a real Session Host through persistence", async () => {
 	);
 	const projectionStore = createDrizzleSessionStore(reopenedProjection.db, {
 		operationalDatabase: reopened.db,
-		sessionLogRoot: resolveLocalSessionLogRoot(databasePath),
 		workspaceRoot: workspace,
 	});
 	const store = createSessionJsonlStore(
@@ -1428,7 +1427,6 @@ test("RPC session/open keeps a held Session Writer as a refusal", async () => {
 		ownerProjectionDatabase.db,
 		{
 			operationalDatabase: ownerDatabase.db,
-			sessionLogRoot: resolveLocalSessionLogRoot(conflictDatabasePath),
 			snapshotRoot: path.join(workspace, "writer-conflict-snapshots"),
 			workspaceRoot: workspace,
 		}

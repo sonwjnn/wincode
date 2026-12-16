@@ -5,11 +5,9 @@ import * as path from "node:path";
 import { eq } from "drizzle-orm";
 import { resolveTurnTools } from "@/modules/sessions/hooks/runtime-turn";
 import { createDatabase } from "@/modules/sessions/storage/client";
-import {
-	createDrizzleSessionStore,
-	type DrizzleSessionStore,
-} from "@/modules/sessions/storage/drizzle-session-store";
 import { fileLease } from "@/modules/sessions/storage/schema";
+import type { SessionLifecycle } from "@/modules/sessions/storage/session-lifecycle";
+import type { SessionRecords } from "@/modules/sessions/storage/session-records";
 import {
 	createDrizzleFileObservationStore,
 	type FileObservationClock,
@@ -31,10 +29,11 @@ import {
 	sessionMessageId,
 	toolCallId,
 } from "../support/identifiers";
+import { openTestSessionStorage } from "../support/session-jsonl-storage";
 
 type OpenedSessionStore = {
 	database: { sqlite: SqliteDatabase };
-	store: DrizzleSessionStore;
+	store: SessionLifecycle & SessionRecords;
 };
 
 const model = {
@@ -44,16 +43,14 @@ const model = {
 
 const openStore = (root: string, databasePath: string): OpenedSessionStore => {
 	const database = createDatabase(databasePath);
-	const store = createDrizzleSessionStore(database.db, {
+	const store = openTestSessionStorage(database.db, {
 		snapshotRoot: path.join(root, "snapshots"),
 		workspaceRoot: root,
 	});
 	return { database, store };
 };
 
-const observationStoreFor = (
-	store: DrizzleSessionStore
-): FileObservationStore => {
+const observationStoreFor = (store: SessionRecords): FileObservationStore => {
 	if (store.fileObservationStore === undefined) {
 		throw new Error("The session store has no file observation store.");
 	}
@@ -147,7 +144,7 @@ test("persists observations and edit modes across restart", async () => {
 		const reopened = openStore(root, databasePath);
 		activeDatabase = reopened.database;
 		store = reopened.store;
-		expect(await store.getEditMode?.(sessionId)).toBe("hashline");
+		expect(await store.getEditMode(sessionId)).toBe("hashline");
 		const restartedContext = (): VersionedEditingContext => ({
 			editMode: "hashline",
 			sessionId,
@@ -203,7 +200,7 @@ test("persists observations and edit modes across restart", async () => {
 		const reopenedAgain = openStore(root, databasePath);
 		activeDatabase = reopenedAgain.database;
 		store = reopenedAgain.store;
-		expect(await store.getEditMode?.(sessionId)).toBe("sloppy");
+		expect(await store.getEditMode(sessionId)).toBe("sloppy");
 		const sloppyContext: VersionedEditingContext = {
 			editMode: "sloppy",
 			sessionId,

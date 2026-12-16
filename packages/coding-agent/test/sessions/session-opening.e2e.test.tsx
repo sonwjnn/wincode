@@ -1383,7 +1383,6 @@ test("shows committed Session history while another process owns a hard-linked d
 		createDrizzleSessionStore(aliasProjection.db, {
 			attachmentStore: aliasAttachmentStore,
 			operationalDatabase: aliasOperational.db,
-			sessionLogRoot: logRoot,
 			snapshotRoot: resolveLocalSnapshotRoot(aliasDatabasePath),
 			workspaceRoot: process.cwd(),
 		}),

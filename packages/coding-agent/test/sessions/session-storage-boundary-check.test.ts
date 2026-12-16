@@ -90,11 +90,8 @@ export type SessionHostOptions = Readonly<{ storage: SessionStorage }>;
 type SharedSessionSdkResources = Readonly<{ storage: SessionStorage }>;
 export const createSessionSdkRuntimeFactory = (storage: SessionStorage) => storage;
 `,
-		"test/support/session-facets/storage.ts": `import type { SessionStorage } from "../../../modules/sessions/storage/session-storage";
+		"test/support/session-jsonl-storage.ts": `import type { SessionStorage } from "../../modules/sessions/storage/session-storage";
 export const fixture = (storage: SessionStorage): SessionStorage => storage;
-`,
-		"test/sessions/session-record.test.ts": `import type { SessionProjection } from "../../modules/sessions/storage/session-projection";
-export const projectionFixture = (projection: SessionProjection): SessionProjection => projection;
 `,
 		"test/sessions/session-plugin-state.test.ts": `import type { SessionStorage } from "../../modules/sessions/storage/session-storage";
 export const composeRuntime = (storage: SessionStorage): SessionStorage => storage;

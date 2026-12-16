@@ -60,7 +60,6 @@ const createResetPersistence = (
 		createDrizzleSessionStore(projection.db, {
 			attachmentStore,
 			operationalDatabase: operational.db,
-			sessionLogRoot: logRoot,
 			snapshotRoot: path.join(path.dirname(databasePath), "file-snapshots"),
 			workspaceRoot,
 		}),
@@ -91,7 +90,13 @@ test("resets session data without conflating repeated pasted markers in prompt h
 		repository: createDrizzleAttachmentMetadataRepository(db),
 		root: attachmentRoot,
 	});
-	const store = createDrizzleSessionStore(db, { attachmentStore });
+	const projectionStore = createDrizzleSessionStore(db, { attachmentStore });
+	const { promptHistory } = projectionStore;
+	const store = createSessionJsonlStore(
+		projectionStore,
+		resolveLocalSessionLogRoot(databasePath),
+		attachmentStore
+	);
 
 	const { id: sessionId } = await store.createSession({
 		agent: agentId("build"),
@@ -103,7 +108,7 @@ test("resets session data without conflating repeated pasted markers in prompt h
 		model,
 		turnId: agentTurnId("turn-1"),
 	});
-	await store.promptHistory.recordPrompt({
+	await promptHistory.recordPrompt({
 		files: [],
 		text: "preserve this prompt",
 	});
@@ -114,8 +119,8 @@ test("resets session data without conflating repeated pasted markers in prompt h
 		],
 		text: "[Pasted ~3 lines]",
 	};
-	await store.promptHistory.recordPrompt(pastedPrompt);
-	await store.promptHistory.recordPrompt({
+	await promptHistory.recordPrompt(pastedPrompt);
+	await promptHistory.recordPrompt({
 		...pastedPrompt,
 		pastedText: [
 			{ start: 0, text: "red\ngreen\nblue", token: "[Pasted ~3 lines]" },
@@ -147,7 +152,7 @@ test("resets session data without conflating repeated pasted markers in prompt h
 	await attachmentStore.collect({ liveAttachmentIds: [], safetyWindowMs: 0 });
 
 	expect(await store.listSessions()).toEqual([]);
-	expect(await store.promptHistory.getPromptHistory()).toEqual([
+	expect(await promptHistory.getPromptHistory()).toEqual([
 		{
 			...pastedPrompt,
 			pastedText: [
@@ -186,7 +191,6 @@ test("reset preserves prompt-history attachment owners and collects unowned Sess
 	const projectionStore = createDrizzleSessionStore(projection.db, {
 		attachmentStore,
 		operationalDatabase: operational.db,
-		sessionLogRoot: logRoot,
 		snapshotRoot,
 		workspaceRoot: directory,
 	});
@@ -416,7 +420,6 @@ test("reset reports committed cleanup pending and retries the same deletion iden
 	const projectionStore = createDrizzleSessionStore(projection.db, {
 		attachmentStore,
 		operationalDatabase: operational.db,
-		sessionLogRoot: logRoot,
 		snapshotRoot: path.join(directory, "file-snapshots"),
 		workspaceRoot: directory,
 	});
@@ -489,7 +492,6 @@ test("manual reset removes authoritative logs before clearing their projection",
 	const projectionStore = createDrizzleSessionStore(projection.db, {
 		attachmentStore,
 		operationalDatabase: operational.db,
-		sessionLogRoot: logRoot,
 		snapshotRoot,
 		workspaceRoot: directory,
 	});
@@ -527,7 +529,6 @@ test("manual reset removes authoritative logs before clearing their projection",
 		createDrizzleSessionStore(resetProjection.db, {
 			attachmentStore: resetAttachmentStore,
 			operationalDatabase: resetOperational.db,
-			sessionLogRoot: logRoot,
 			snapshotRoot,
 			workspaceRoot: directory,
 		}),
@@ -566,11 +567,17 @@ test("incompatible local Session schema is refused without deleting user data", 
 			repository: createDrizzleAttachmentMetadataRepository(initial.db),
 			root: attachmentRoot,
 		});
-		const store = createDrizzleSessionStore(initial.db, {
+		const projectionStore = createDrizzleSessionStore(initial.db, {
 			attachmentStore,
 			snapshotRoot,
 			workspaceRoot: directory,
 		});
+		const { promptHistory } = projectionStore;
+		const store = createSessionJsonlStore(
+			projectionStore,
+			logRoot,
+			attachmentStore
+		);
 		const { id: sessionId } = await store.createSession({
 			agent: agentId("build"),
 			message: {
@@ -581,7 +588,7 @@ test("incompatible local Session schema is refused without deleting user data", 
 			model,
 			turnId: agentTurnId("unsafe-reset-turn"),
 		});
-		await store.promptHistory.recordPrompt({
+		await promptHistory.recordPrompt({
 			files: [],
 			text: "keep prompt history",
 		});

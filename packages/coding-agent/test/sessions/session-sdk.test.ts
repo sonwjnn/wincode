@@ -113,7 +113,6 @@ const sessionProjectionStore = createDrizzleSessionStore(
 	projectionDatabase.db,
 	{
 		operationalDatabase: database.db,
-		sessionLogRoot: resolveLocalSessionLogRoot(databasePath),
 		workspaceRoot: workspace,
 	}
 );
@@ -2066,7 +2065,6 @@ test("the public Session SDK restores non-default Agent, provider, model, and Th
 				recordProjectionDatabase.db,
 				{
 					operationalDatabase: recordDatabase.db,
-					sessionLogRoot: resolveLocalSessionLogRoot(databasePath),
 					workspaceRoot: sdkWorkspace,
 				}
 			);

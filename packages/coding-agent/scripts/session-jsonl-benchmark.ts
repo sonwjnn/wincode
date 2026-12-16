@@ -155,7 +155,6 @@ const openStore = (
 	const projectionStore = createDrizzleSessionStore(database.db, {
 		attachmentStore,
 		operationalDatabase,
-		sessionLogRoot: logRoot,
 		workspaceRoot,
 	});
 	const store = createSessionJsonlStore(
@@ -391,7 +390,6 @@ try {
 		{
 			attachmentStore,
 			operationalDatabase: operational.db,
-			sessionLogRoot: logRoot,
 			workspaceRoot,
 		}
 	);
