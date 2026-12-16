@@ -264,7 +264,6 @@ const createPersistence = (
 	);
 	const projectionStore = createDrizzleSessionStore(projection.db, {
 		operationalDatabase: operational.db,
-		sessionLogRoot: logRoot,
 		workspaceRoot: root,
 	});
 	return {

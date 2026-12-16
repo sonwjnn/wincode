@@ -140,12 +140,8 @@ installFakeProviderRecorder(recorder);
 
 import { createSessionHost } from "@/modules/sessions/host/session-host";
 import { createDatabase } from "@/modules/sessions/storage/client";
-import { createDrizzleSessionStore } from "@/modules/sessions/storage/drizzle-session-store";
-import {
-	failedSessionWriteOutcome,
-	sessionStorageWithSuccessfulWrites,
-} from "../support/session-facets";
-import { createTestSessionAttachmentStore } from "../support/session-facets/attachments";
+import { failedSessionWriteOutcome } from "../support/session-facets";
+import { openTestSessionStorage } from "../support/session-jsonl-storage";
 
 const createSessionHostManager = () => createSessionHostManagerWithRuntime();
 const sessionHostManager = createSessionHostManager();
@@ -264,12 +260,9 @@ const installCacheWarmingStepScript = (): (() => void) => {
 };
 const buildId = agentId("build");
 const COMPACTION_SUMMARY_TEXT = "the first turn, summarized";
-const store = sessionStorageWithSuccessfulWrites(
-	createDrizzleSessionStore(
-		createDatabase(path.join(testDirectory, "sessions.db")).db,
-		{ workspaceRoot: process.cwd() }
-	),
-	createTestSessionAttachmentStore(path.join(testDirectory, "session-logs"))
+const store = openTestSessionStorage(
+	createDatabase(path.join(testDirectory, "sessions.db")).db,
+	{ workspaceRoot: process.cwd() }
 );
 
 const message = (
@@ -3135,15 +3128,10 @@ describe("Session Host opening", () => {
 		const secondDatabase = createDatabase(
 			path.join(testDirectory, "sessions.db")
 		);
-		const secondStore = sessionStorageWithSuccessfulWrites(
-			createDrizzleSessionStore(secondDatabase.db, {
-				snapshotRoot: path.join(testDirectory, "second-snapshots"),
-				workspaceRoot: process.cwd(),
-			}),
-			createTestSessionAttachmentStore(
-				path.join(testDirectory, "second-session-logs")
-			)
-		);
+		const secondStore = openTestSessionStorage(secondDatabase.db, {
+			snapshotRoot: path.join(testDirectory, "second-snapshots"),
+			workspaceRoot: process.cwd(),
+		});
 		const firstHost = await createSessionHost({
 			capabilities: createCapabilities(),
 			storage: store,
@@ -4495,7 +4483,7 @@ describe("Session Host lifetime", () => {
 		const competingDatabase = createDatabase(
 			path.join(testDirectory, "sessions.db")
 		);
-		const competingStore = createDrizzleSessionStore(competingDatabase.db, {
+		const competingStore = openTestSessionStorage(competingDatabase.db, {
 			workspaceRoot: process.cwd(),
 		});
 		const host = await createSessionHost({

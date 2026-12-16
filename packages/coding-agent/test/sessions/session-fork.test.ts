@@ -84,7 +84,6 @@ const createPersistence = (
 	const logRoot = resolveLocalSessionLogRoot(databasePath);
 	const projectionStore = createDrizzleSessionStore(projection.db, {
 		operationalDatabase: operational.db,
-		sessionLogRoot: logRoot,
 		workspaceRoot: workspace,
 	});
 	const createStore = (
@@ -337,7 +336,6 @@ test("forked attachment references remain live after source deletion and attachm
 	const projectionStore = createDrizzleSessionStore(projection.db, {
 		attachmentStore,
 		operationalDatabase: operational.db,
-		sessionLogRoot: logRoot,
 		workspaceRoot: workspace,
 	});
 	const store = createSessionJsonlStore(

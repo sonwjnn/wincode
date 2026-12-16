@@ -313,7 +313,6 @@ export const createSessionCapabilities = async ({
 				{
 					attachmentStore,
 					operationalDatabase: activeDatabase,
-					sessionLogRoot,
 					workspaceRoot: workspace,
 				} satisfies DrizzleSessionStoreOptions
 			);

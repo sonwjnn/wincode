@@ -6,7 +6,6 @@ import {
 	createDatabase,
 	SessionDatabaseResetRequiredError,
 } from "@/modules/sessions/storage/client";
-import { createDrizzleSessionStore } from "@/modules/sessions/storage/drizzle-session-store";
 import {
 	agentId,
 	agentTurnId,
@@ -14,6 +13,7 @@ import {
 	sessionId,
 	sessionMessageId,
 } from "../support/identifiers";
+import { openTestSessionStorage } from "../support/session-jsonl-storage";
 
 const model = {
 	modelId: modelId("gpt-5.6-luna"),
@@ -35,7 +35,7 @@ test("initializes the current compaction schema in a fresh local database", asyn
 	expect(columnNames).toContain("estimated_tokens_after");
 	expect(columnNames).not.toContain("tokens_after");
 
-	const store = createDrizzleSessionStore(db);
+	const store = openTestSessionStorage(db);
 	expect(await store.getCompactions(sessionId("missing-session"))).toEqual([]);
 });
 
@@ -150,7 +150,7 @@ test("reopens a compaction's cumulative file operations from durable storage", a
 	);
 	const databasePath = path.join(directory, "session.sqlite");
 	const { db } = createDatabase(databasePath);
-	const store = createDrizzleSessionStore(db);
+	const store = openTestSessionStorage(db);
 	try {
 		const created = await store.createSession({
 			agent: agentId("build"),
@@ -162,7 +162,7 @@ test("reopens a compaction's cumulative file operations from durable storage", a
 			model,
 			turnId: agentTurnId("files-turn"),
 		});
-		const entry = await store.appendCompaction({
+		const { compaction } = await store.appendCompaction({
 			estimatedTokensAfter: 10,
 			firstKeptUiMessageId: sessionMessageId("files-user"),
 			sessionId: created.id,
@@ -180,12 +180,12 @@ test("reopens a compaction's cumulative file operations from durable storage", a
 			tokensBefore: 100,
 			trigger: "manual",
 		});
-		expect(entry.summary.fileOperations).toEqual({
+		expect(compaction?.summary.fileOperations).toEqual({
 			modified: ["src/b.ts"],
 			read: ["src/a.ts"],
 		});
 		// Reopening reads the same durable sets, so the next compaction carries them.
-		const reopened = await createDrizzleSessionStore(db).getLatestCompaction(
+		const reopened = await openTestSessionStorage(db).getLatestCompaction(
 			created.id
 		);
 		expect(reopened?.summary.fileOperations).toEqual({

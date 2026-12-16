@@ -17,7 +17,6 @@ import type {
 	SessionSdkHandle,
 } from "@/modules/sessions/sdk-contract";
 import { createDatabase } from "@/modules/sessions/storage/client";
-import { createDrizzleSessionStore } from "@/modules/sessions/storage/drizzle-session-store";
 import type { SessionStorage } from "@/modules/sessions/storage/session-storage";
 import { createConfigStore } from "@/shared/config/config-store";
 import checklistPlugin from "../../examples/checklist-plugin";
@@ -29,11 +28,8 @@ import {
 	providerModelSelectionFixture,
 	toolCallId,
 } from "../support/identifiers";
-import {
-	sessionStorageWithSuccessfulWrites,
-	successfulSessionWriteOutcome,
-} from "../support/session-facets";
-import { createTestSessionAttachmentStore } from "../support/session-facets/attachments";
+import { successfulSessionWriteOutcome } from "../support/session-facets";
+import { openTestSessionStorage } from "../support/session-jsonl-storage";
 import { removeTemporaryDirectory } from "../support/temporary-directory";
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "wincode-plugin-state-"));
@@ -51,14 +47,8 @@ const createStoreWithBlockedPluginStateWrites = (
 	onMutation?: (operationId: string) => void
 ) => {
 	const database = createDatabase(databasePath);
-	const projectionStore = createDrizzleSessionStore(database.db, {
-		workspaceRoot: workspace,
-	});
 	const storage: SessionStorage = {
-		...sessionStorageWithSuccessfulWrites(
-			projectionStore,
-			createTestSessionAttachmentStore(`${databasePath}.logs`)
-		),
+		...openTestSessionStorage(database.db, { workspaceRoot: workspace }),
 		mutatePluginSessionState: async (_sessionId, _pluginId, mutation) => {
 			onMutation?.(mutation.operationId);
 			return {

@@ -44,7 +44,6 @@ export const resetLocalSessionData = async ({
 			const projectionStore = createDrizzleSessionStore(projection.db, {
 				attachmentStore,
 				operationalDatabase: operational.db,
-				sessionLogRoot: logRoot,
 				snapshotRoot,
 				...(workspaceRoot === undefined ? {} : { workspaceRoot }),
 			});

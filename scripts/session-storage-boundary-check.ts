@@ -111,14 +111,7 @@ const AGGREGATE_TEST_FILES: Record<string, true> = {
 	"test/sessions/session-projection-freshness.test.ts": true,
 	"test/sessions/session-sdk.test.ts": true,
 	"test/support/e2e-fixture.tsx": true,
-	"test/support/session-facets/storage.ts": true,
 	"test/support/session-jsonl-storage.ts": true,
-};
-const SESSION_PROJECTION_TEST_FILES: Record<string, true> = {
-	"test/sessions/recovery.test.ts": true,
-	"test/sessions/session-record.test.ts": true,
-	"test/sessions/session-writer-lock.test.ts": true,
-	"test/sessions/versioned-editing.test.ts": true,
 };
 const RAW_ATTACHMENT_TEST_FILES: Record<string, true> = {
 	"test/sessions/attachment-store.test.ts": true,
@@ -126,7 +119,6 @@ const RAW_ATTACHMENT_TEST_FILES: Record<string, true> = {
 	"test/sessions/session-bundle-import.test.ts": true,
 	"test/sessions/session-jsonl-sdk.test.ts": true,
 	"test/support/session-facets/attachments.ts": true,
-	"test/support/session-facets/storage.ts": true,
 	"test/support/session-jsonl-storage.ts": true,
 };
 const RESTRICTED_SYMBOLS: readonly SessionStorageBoundarySymbol[] = [
@@ -256,7 +248,7 @@ const restrictedExpectation = (
 		case "SessionStorage":
 			return "Use the specific Session facet(s) this consumer needs; the aggregate belongs only at the named storage and composition boundaries.";
 		case "SessionProjection":
-			return "Keep the internal SessionProjection interface inside storage or a focused projection test; consumers should use the async Session facets and ProjectedSession read modes.";
+			return "Keep the internal SessionProjection interface inside storage; consumers should use the async Session facets and ProjectedSession read modes.";
 		case "SessionAttachmentStore":
 			return "Use the consumer-facing SessionAttachments facet instead of the raw attachment sub-store.";
 		default:
@@ -277,10 +269,7 @@ const isAllowedRestrictedImport = (
 		);
 	}
 	if (symbol === "SessionProjection") {
-		return (
-			isStorageImplementationFile(relativePath) ||
-			Object.hasOwn(SESSION_PROJECTION_TEST_FILES, relativePath)
-		);
+		return isStorageImplementationFile(relativePath);
 	}
 	return (
 		isStorageImplementationFile(relativePath) ||

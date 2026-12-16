@@ -48,7 +48,6 @@ test("committed steering leaves its queue reservation settled when the projectio
 	const store = createSessionJsonlStore(
 		createDrizzleSessionStore(projection.db, {
 			operationalDatabase: operational.db,
-			sessionLogRoot: logRoot,
 			workspaceRoot: workspace,
 		}),
 		logRoot
@@ -181,7 +180,6 @@ test("a durably committed prompt is accepted when projection failure blocks mode
 	const store = createSessionJsonlStore(
 		createDrizzleSessionStore(projection.db, {
 			operationalDatabase: operational.db,
-			sessionLogRoot: logRoot,
 			workspaceRoot: workspace,
 		}),
 		logRoot
@@ -285,7 +283,6 @@ test("an indeterminate steering write keeps its queue entry reserved until recon
 	const store = createSessionJsonlStore(
 		createDrizzleSessionStore(projection.db, {
 			operationalDatabase: operational.db,
-			sessionLogRoot: logRoot,
 			workspaceRoot: workspace,
 		}),
 		logRoot,
@@ -413,7 +410,6 @@ test("an unsteered queued Submission is neither logged nor replayed after reopen
 	const store = createSessionJsonlStore(
 		createDrizzleSessionStore(projection.db, {
 			operationalDatabase: operational.db,
-			sessionLogRoot: logRoot,
 			workspaceRoot: workspace,
 		}),
 		logRoot

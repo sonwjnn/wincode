@@ -13,14 +13,10 @@ import { isUndefined } from "@wincode/utils";
 import type { ProviderModelSelection } from "@/modules/providers/provider-model-selection";
 import type { SessionMessage } from "@/modules/sessions/message";
 import { createDatabase } from "@/modules/sessions/storage/client";
-import {
-	createDrizzleSessionStore,
-	type DrizzleSessionStore,
-} from "@/modules/sessions/storage/drizzle-session-store";
-import {
-	buildUserSessionRecord,
-	SessionRecordInvariantError,
-} from "@/modules/sessions/storage/session-record";
+import type { SessionCatalog } from "@/modules/sessions/storage/session-catalog";
+import type { SessionLifecycle } from "@/modules/sessions/storage/session-lifecycle";
+import { buildUserSessionRecord } from "@/modules/sessions/storage/session-record";
+import type { SessionRecords } from "@/modules/sessions/storage/session-records";
 import { projectSessionRecords } from "@/modules/sessions/transcript-projection";
 import type { SessionId } from "@/shared/identifiers";
 import {
@@ -33,6 +29,7 @@ import {
 	sessionUsageEntryId,
 	toolCallId,
 } from "../support/identifiers";
+import { openTestSessionStorage } from "../support/session-jsonl-storage";
 
 const model: ProviderModelSelection = {
 	modelId: modelId("gpt-5.6-luna"),
@@ -135,7 +132,7 @@ const toolRecord = (id: string): SessionRecord => ({
 
 type TestStore = {
 	databasePath: string;
-	storage: DrizzleSessionStore;
+	storage: SessionCatalog & SessionLifecycle & SessionRecords;
 };
 
 type CreatedSession = {
@@ -149,12 +146,12 @@ const createTestStore = async (): Promise<TestStore> => {
 	);
 	const databasePath = path.join(dir, "conversation.sqlite");
 	const { db } = createDatabase(databasePath);
-	const storage = createDrizzleSessionStore(db);
+	const storage = openTestSessionStorage(db);
 	return { databasePath, storage };
 };
 
 const createSession = async (
-	storage: DrizzleSessionStore,
+	storage: SessionLifecycle & SessionRecords,
 	text = "hello"
 ): Promise<CreatedSession> => {
 	const { id } = await storage.createSession({
@@ -200,11 +197,14 @@ test("persists warm usage exactly once outside Session Records", async () => {
 		},
 	};
 
-	const saved = await storage.createSessionUsageEntry(input);
-	const retried = await storage.createSessionUsageEntry(input);
+	const { entry: saved } = await storage.createSessionUsageEntry(input);
+	const { entry: retried } = await storage.createSessionUsageEntry(input);
 
+	expect(saved).toMatchObject(input);
 	expect(retried).toEqual(saved);
-	expect(await storage.listSessionUsageEntries(id)).toEqual([saved]);
+	expect(await storage.listSessionUsageEntries(id)).toEqual([
+		expect.objectContaining(input),
+	]);
 	expect(await storage.listSessionRecords(id)).toEqual([initialRecord]);
 });
 
@@ -267,7 +267,7 @@ test("reopens durable records without reconstructing or running execution", asyn
 	await storage.commitSessionRecord({ record: assistant, sessionId: id });
 
 	const { db } = createDatabase(databasePath);
-	const reopened = createDrizzleSessionStore(db);
+	const reopened = openTestSessionStorage(db);
 
 	expect(await reopened.listSessionRecords(id)).toEqual([
 		initialRecord,
@@ -432,10 +432,10 @@ test("keeps records isolated per session and per workspace", async () => {
 	);
 	const databasePath = path.join(dir, "conversation.sqlite");
 	const { db } = createDatabase(databasePath);
-	const firstWorkspace = createDrizzleSessionStore(db, {
+	const firstWorkspace = openTestSessionStorage(db, {
 		workspaceRoot: path.join(dir, "workspace-a"),
 	});
-	const secondWorkspace = createDrizzleSessionStore(db, {
+	const secondWorkspace = openTestSessionStorage(db, {
 		workspaceRoot: path.join(dir, "workspace-b"),
 	});
 	const sessionA = await createSession(firstWorkspace);
@@ -448,16 +448,20 @@ test("keeps records isolated per session and per workspace", async () => {
 
 	expect(await firstWorkspace.listSessionRecords(sessionA.id)).toHaveLength(2);
 	expect(await firstWorkspace.listSessionRecords(sessionB.id)).toHaveLength(1);
-	expect(await secondWorkspace.listSessionRecords(sessionA.id)).toEqual([]);
-	await expect(
-		secondWorkspace.commitSessionRecord({
+	await expect(secondWorkspace.listSessionRecords(sessionA.id)).rejects.toThrow(
+		"Session not found"
+	);
+	expect(
+		await secondWorkspace.commitSessionRecord({
 			record: assistantRecord("record-b", "hello"),
 			sessionId: sessionA.id,
 		})
-	).rejects.toThrow("Session not found");
+	).toMatchObject({ kind: "not-committed" });
+	expect(await firstWorkspace.listSessionRecords(sessionA.id)).toHaveLength(2);
 });
 
-test("orders concurrently committed records by their allocated position", async () => {
+// Agent Session orders its own commits; storage only promises to lose none.
+test("keeps every concurrently committed record exactly once", async () => {
 	const { storage } = await createTestStore();
 	const { id, initialRecord } = await createSession(storage);
 	const first = assistantRecord("record-1", "one");
@@ -470,12 +474,11 @@ test("orders concurrently committed records by their allocated position", async 
 		storage.commitSessionRecord({ record: third, sessionId: id }),
 	]);
 
-	expect(await storage.listSessionRecords(id)).toEqual([
-		initialRecord,
-		first,
-		second,
-		third,
-	]);
+	const [persistedInitial, ...committed] = await storage.listSessionRecords(id);
+	expect(persistedInitial).toEqual(initialRecord);
+	expect(
+		committed.sort((left, right) => left.id.localeCompare(right.id))
+	).toEqual([first, second, third]);
 });
 
 test("rejects malformed records without partial durable state", async () => {
@@ -486,9 +489,9 @@ test("rejects malformed records without partial durable state", async () => {
 		outcome: { kind: "assistant", terminal: { finishedAt: 1, kind: "failed" } },
 	});
 
-	await expect(
-		storage.commitSessionRecord({ record: malformed, sessionId: id })
-	).rejects.toBeInstanceOf(SessionRecordInvariantError);
+	expect(
+		await storage.commitSessionRecord({ record: malformed, sessionId: id })
+	).toMatchObject({ kind: "not-committed" });
 	expect(await storage.listSessionRecords(id)).toEqual([initialRecord]);
 
 	await storage.commitSessionRecord({

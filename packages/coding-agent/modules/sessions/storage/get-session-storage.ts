@@ -48,7 +48,6 @@ const openStores = (): CachedStorage => {
 	const projectionStore = createDrizzleSessionStore(projectionDatabase.db, {
 		attachmentStore,
 		operationalDatabase: operationalDatabase.db,
-		sessionLogRoot,
 	});
 	const storage = createSessionJsonlStore(
 		projectionStore,

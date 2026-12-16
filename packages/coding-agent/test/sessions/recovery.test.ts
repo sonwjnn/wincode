@@ -3,8 +3,8 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { createDatabase } from "@/modules/sessions/storage/client";
-import { createDrizzleSessionStore } from "@/modules/sessions/storage/drizzle-session-store";
-import type { SessionProjection } from "@/modules/sessions/storage/session-projection";
+import type { SessionLifecycle } from "@/modules/sessions/storage/session-lifecycle";
+import type { SessionRecords } from "@/modules/sessions/storage/session-records";
 import {
 	computeFileVersion,
 	type FileObservationStore,
@@ -19,10 +19,11 @@ import {
 	modelId,
 	sessionMessageId,
 } from "../support/identifiers";
+import { openTestSessionStorage } from "../support/session-jsonl-storage";
 
 type OpenedStore = {
 	database: { sqlite: SqliteDatabase };
-	store: SessionProjection;
+	store: SessionLifecycle & SessionRecords;
 };
 
 const model = {
@@ -32,23 +33,21 @@ const model = {
 
 const openStore = (root: string, databasePath: string): OpenedStore => {
 	const database = createDatabase(databasePath);
-	const store = createDrizzleSessionStore(database.db, {
+	const store = openTestSessionStorage(database.db, {
 		snapshotRoot: path.join(root, "snapshots"),
 		workspaceRoot: root,
 	});
 	return { database, store };
 };
 
-const observationStoreFor = (
-	store: SessionProjection
-): FileObservationStore => {
+const observationStoreFor = (store: SessionRecords): FileObservationStore => {
 	if (store.fileObservationStore === undefined) {
 		throw new Error("The session store has no file observation store.");
 	}
 	return store.fileObservationStore;
 };
 
-const createSession = async (store: SessionProjection) =>
+const createSession = async (store: SessionLifecycle) =>
 	await store.createSession({
 		agent: agentId("build"),
 		message: {
@@ -151,14 +150,10 @@ test("restarts expose prepared transactions and reconcile with expected versions
 				}
 			)
 		).rejects.toMatchObject({ code: "unresolved-recovery" });
-		await expect(reopened.store.deleteSession(sessionId)).rejects.toMatchObject(
-			{
-				code: "session-recovery-required",
-				details: {
-					actions: ["resolve", "export", "discard", "cancel"],
-				},
-			}
-		);
+		expect(await reopened.store.deleteSession(sessionId)).toMatchObject({
+			error: { code: "session-recovery-required" },
+			kind: "not-committed",
+		});
 
 		await Bun.write(filePath, originalBytes);
 		const currentVersion = computeFileVersion(originalBytes);
@@ -218,8 +213,9 @@ test("delete and reset preserve unresolved recovery and keep its paths blocked a
 			unresolvedPaths: [filePath],
 		});
 
-		await expect(opened.store.deleteSession(sessionId)).rejects.toMatchObject({
-			code: "session-recovery-required",
+		expect(await opened.store.deleteSession(sessionId)).toMatchObject({
+			error: { code: "session-recovery-required" },
+			kind: "not-committed",
 		});
 		await expect(opened.store.resetSessionData()).rejects.toThrow(
 			"Reset is blocked until every workspace recovery is reconciled or discarded."

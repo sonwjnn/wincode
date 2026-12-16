@@ -7,9 +7,8 @@ import {
 	createDatabase,
 	type SessionDatabase,
 } from "@/modules/sessions/storage/client";
-import { createDrizzleSessionStore } from "@/modules/sessions/storage/drizzle-session-store";
 import { resolveLocalSessionLogRoot } from "@/modules/sessions/storage/path";
-import type { SessionProjection } from "@/modules/sessions/storage/session-projection";
+import type { SessionLifecycle } from "@/modules/sessions/storage/session-lifecycle";
 import {
 	acquireSessionWriterLock,
 	SessionInUseError,
@@ -22,6 +21,7 @@ import {
 	sessionId,
 	sessionMessageId,
 } from "../support/identifiers";
+import { openTestSessionStorage } from "../support/session-jsonl-storage";
 import {
 	type SessionWriterContenderResult,
 	startSessionWriterContender,
@@ -35,10 +35,10 @@ type DatabaseHandle = Readonly<{
 
 type Fixture = Readonly<{
 	first: DatabaseHandle;
-	firstStore: SessionProjection;
+	firstStore: SessionLifecycle;
 	root: string;
 	second: DatabaseHandle;
-	secondStore: SessionProjection;
+	secondStore: SessionLifecycle;
 }>;
 
 const fixtures: Fixture[] = [];
@@ -50,11 +50,11 @@ const createFixture = (): Fixture => {
 	const databasePath = path.join(root, "sessions.db");
 	const first = createDatabase(databasePath);
 	const second = createDatabase(databasePath);
-	const firstStore = createDrizzleSessionStore(first.db, {
+	const firstStore = openTestSessionStorage(first.db, {
 		snapshotRoot: path.join(root, "snapshots-a"),
 		workspaceRoot: root,
 	});
-	const secondStore = createDrizzleSessionStore(second.db, {
+	const secondStore = openTestSessionStorage(second.db, {
 		snapshotRoot: path.join(root, "snapshots-b"),
 		workspaceRoot: root,
 	});
@@ -63,7 +63,7 @@ const createFixture = (): Fixture => {
 	return fixture;
 };
 
-const createSession = async (storage: SessionProjection) =>
+const createSession = async (storage: SessionLifecycle) =>
 	storage.createSession({
 		agent: agentId("build"),
 		message: {
@@ -293,18 +293,18 @@ describe("Session Writer process locks", () => {
 		const projectionDatabase = createDatabase(
 			path.join(fixture.root, "session-projection.sqlite")
 		);
-		const projectionStore = createDrizzleSessionStore(projectionDatabase.db, {
-			operationalDatabase: fixture.first.db,
-			sessionLogRoot: resolveLocalSessionLogRoot(
-				path.join(fixture.root, "sessions.db")
-			),
-			workspaceRoot: fixture.root,
-		});
+		const secondProjectionStore = openTestSessionStorage(
+			projectionDatabase.db,
+			{
+				operationalDatabase: fixture.first.db,
+				workspaceRoot: fixture.root,
+			}
+		);
 		const owner = await fixture.firstStore.acquireSessionWriter(session.id);
 
 		try {
 			await expect(
-				projectionStore.acquireSessionWriter(session.id)
+				secondProjectionStore.acquireSessionWriter(session.id)
 			).rejects.toBeInstanceOf(SessionInUseError);
 		} finally {
 			await owner.release();
@@ -322,7 +322,7 @@ describe("Session Writer process locks", () => {
 		await fs.promises.mkdir(aliasDirectory);
 		await fs.promises.link(databasePath, aliasPath);
 		const aliasDatabase = createDatabase(aliasPath);
-		const aliasStore = createDrizzleSessionStore(aliasDatabase.db, {
+		const aliasStore = openTestSessionStorage(aliasDatabase.db, {
 			workspaceRoot: fixture.root,
 		});
 
