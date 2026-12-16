@@ -67,6 +67,14 @@ jobs:
       - run: bun run test
       - name: Smoke test external Plugins against packed packages
         run: bun run test:tui --packed-plugin
+      - name: Upload packed Plugin smoke failure details
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packed-plugin-smoke-failure
+          path: test-artifacts/interactive-smoke
+          if-no-files-found: ignore
+          retention-days: 7
 
   e2e:
     name: E2E tests
@@ -297,9 +305,16 @@ jobs:
       - name: Install tmux on Linux
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y tmux
-      - name: Install tmux on macOS
-        if: runner.os == 'macOS'
+      - name: Install tmux on macOS ARM64
+        if: matrix.target == 'macos-arm64'
         run: command -v tmux || brew install tmux
+      # Homebrew has no Intel macOS bottles for tmux or its dependencies, and
+      # compiling that dependency tree outlasts this job.
+      - name: Build tmux on macOS x64
+        if: matrix.target == 'macos-x64'
+        run: |
+          bash scripts/build-tmux-macos.sh "$RUNNER_TEMP/tmux"
+          echo "$RUNNER_TEMP/tmux/bin" >> "$GITHUB_PATH"
       - name: Smoke compiled TUI startup and teardown
         if: runner.os != 'Windows'
         run: bun run test:tui --binary "$(pwd -P)/build/release-bin/${{ matrix.binary }}"

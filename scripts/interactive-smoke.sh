@@ -194,6 +194,17 @@ wait_for_text() {
   fail_with_frame "Timed out waiting for '$text'."
 }
 
+# A failed turn hands queued Submissions back to the composer when it ends, and
+# its error is visible before that. Wait for the end before the next prompt.
+wait_for_idle() {
+  for ((attempt = 0; attempt < 120; attempt++)); do
+    capture_frame
+    printf '%s\n' "$FRAME" | grep -Fq 'Working...' || return 0
+    sleep 0.1
+  done
+  fail_with_frame 'Timed out waiting for the Agent Turn to end.'
+}
+
 wait_for_text 'Ask anything...' 150
 # The composer appears before Provider model selection has finished loading.
 # Wait for the selected smoke model before sending the first keyboard input.
@@ -250,6 +261,7 @@ fi
 tmux send-keys -l -t "$SESSION" 'terminal smoke error'
 tmux send-keys -t "$SESSION" Enter
 wait_for_text 'The model request failed.'
+wait_for_idle
 tmux send-keys -l -t "$SESSION" 'terminal smoke recover'
 tmux send-keys -t "$SESSION" Enter
 wait_for_text 'error-recovery-ok'
@@ -402,6 +414,7 @@ fi
       fi
       if [[ "$phase" == before-reload ]]; then
         tmux send-keys -l -t "$SESSION" '/reload'
+        wait_for_text 'Reload plugins, skills, commands, and context' 150
         tmux send-keys -t "$SESSION" Enter
         wait_for_text 'Reloaded keybindings, plugins' 150
       fi
@@ -409,6 +422,8 @@ fi
   fi
 fi
 tmux send-keys -l -t "$SESSION" '/exit'
+# Enter runs the highlighted suggestion, so wait until the list shows this one.
+wait_for_text 'Quit the application'
 tmux send-keys -t "$SESSION" Enter
 
 for ((attempt = 0; attempt < 100; attempt++)); do
