@@ -72,7 +72,10 @@ import {
 	createSessionJsonlStore as buildSessionJsonlStore,
 	type SessionJsonlStoreTestObserver,
 } from "@/modules/sessions/storage/session-jsonl-store";
-import type { SessionLogFileIo } from "@/modules/sessions/storage/session-log";
+import {
+	type SessionLogFileIo,
+	sessionLogFor,
+} from "@/modules/sessions/storage/session-log";
 import {
 	decodeSessionPageToken,
 	encodeSessionPageToken,
@@ -6771,6 +6774,107 @@ describe("Catalog discovery, writer lock, and replay readers", () => {
 				await writing.catch(() => undefined);
 			}
 		} finally {
+			operational.sqlite.close();
+			projection.sqlite.close();
+		}
+	});
+
+	test("a read that outlives its write marker accepts the next write's marker", async () => {
+		const databasePath = path.join(root, "sdk-next-marker-race.sqlite");
+		const logRoot = path.join(root, "next-marker-race-logs");
+		const sessionId = toSessionId("next-marker-race-session");
+		const operational = createDatabase(databasePath);
+		const projection = createDatabase(
+			resolveLocalSessionProjectionPath(databasePath)
+		);
+		const projectionStore = createDrizzleSessionStore(projection.db, {
+			operationalDatabase: operational.db,
+			workspaceRoot: workspace,
+		});
+		const logFileName = `${sessionId}.jsonl`;
+		const appends = [0, 1].map(() => ({
+			release: Promise.withResolvers<void>(),
+			written: Promise.withResolvers<void>(),
+		}));
+		const pausedOperations = new Set<string>();
+		const pendingOperation = async (): Promise<string | undefined> =>
+			(await sessionLogFor(logRoot).readWriteIntent(sessionId))?.operationId;
+		let pauseAppends = false;
+		const writer = createSessionJsonlStore(projectionStore, logRoot, {
+			sync: async (filePath, handle) => {
+				await handle.sync();
+				if (!(pauseAppends && filePath.endsWith(logFileName))) {
+					return;
+				}
+				// The first log sync under a write's marker is its append.
+				const operationId = await pendingOperation();
+				if (operationId === undefined || pausedOperations.has(operationId)) {
+					return;
+				}
+				const append = appends[pausedOperations.size];
+				pausedOperations.add(operationId);
+				append?.written.resolve();
+				await append?.release.promise;
+			},
+		});
+		const commitRecord = (name: string) =>
+			writer.commitSessionRecord({
+				record: buildUserSessionRecord({
+					agentId: agentId("build"),
+					message: {
+						id: sessionMessageId(`next-marker-race-${name}`),
+						parts: [{ text: `Write ${name}.`, type: "text" }],
+						role: "user",
+					},
+					model: {
+						modelId: modelId("next-marker-race-model"),
+						providerId: "test-provider",
+					},
+					turnId: agentTurnId(`next-marker-race-turn-${name}`),
+				}),
+				sessionId,
+			});
+		let firstWrite: Promise<unknown> | undefined;
+		let secondWrite: Promise<unknown> | undefined;
+		let readerLogSyncs = 0;
+		const reader = createSessionJsonlStore(projectionStore, logRoot, {
+			sync: async (filePath, handle) => {
+				await handle.sync();
+				if (!filePath.endsWith(logFileName)) {
+					return;
+				}
+				readerLogSyncs += 1;
+				// The second log sync happens after the reader loaded the first
+				// write's marker. Finish that write and publish the next marker.
+				if (readerLogSyncs === 2) {
+					appends[0]?.release.resolve();
+					await firstWrite;
+					secondWrite = commitRecord("second");
+					await appends[1]?.written.promise;
+				}
+			},
+		});
+
+		try {
+			await writer.createEmptySession({ id: sessionId });
+			pauseAppends = true;
+			firstWrite = commitRecord("first");
+			await appends[0]?.written.promise;
+
+			expect(await reader.getSession(sessionId)).toBeDefined();
+
+			expect(secondWrite).toBeDefined();
+			appends[1]?.release.resolve();
+			expect(await secondWrite).toMatchObject({
+				kind: "committed",
+				projection: "ready",
+			});
+			expect(await writer.listSessionRecords(sessionId)).toHaveLength(2);
+		} finally {
+			for (const append of appends) {
+				append.release.resolve();
+			}
+			await Promise.allSettled([firstWrite, secondWrite]);
 			operational.sqlite.close();
 			projection.sqlite.close();
 		}

@@ -12,6 +12,7 @@ import type {
 	PluginUIHostBinding,
 	PluginUIUpdate,
 } from "@/modules/plugins/ui/plugin-ui-host-contract";
+import { admitPluginUIRequest } from "@/modules/plugins/ui/plugin-ui-request-scope";
 import {
 	PLUGIN_SESSION_STATE_MAX_PLUGIN_ID_BYTES,
 	validatePluginSessionStatePluginId,
@@ -207,15 +208,6 @@ export const isRpcPluginUIUpdate = (
 	}
 };
 
-const timeoutError = (
-	options: PluginUIDialogOptions | undefined
-): RangeError | undefined => {
-	const timeout = options?.timeout;
-	return timeout !== undefined && (!Number.isFinite(timeout) || timeout < 0)
-		? new RangeError("Plugin UI timeout must be a finite non-negative number.")
-		: undefined;
-};
-
 const requestResult = (
 	kind: PluginUIPromptKind,
 	value: RpcPluginUIWireResult
@@ -232,34 +224,6 @@ type RpcPluginUIDialogFields = Readonly<{
 	message?: string;
 	placeholder?: string;
 }>;
-
-type RpcPluginUIDialogPreparation =
-	| Readonly<{ kind: "default" }>
-	| Readonly<{ kind: "error"; error: RangeError }>
-	| Readonly<{ kind: "ready"; signal: AbortSignal }>;
-
-const prepareRpcPluginUIDialog = (
-	closed: boolean,
-	handleClosed: boolean,
-	controller: AbortController,
-	options: PluginUIDialogOptions | undefined
-): RpcPluginUIDialogPreparation => {
-	if (closed || handleClosed || options?.signal?.aborted) {
-		return { kind: "default" };
-	}
-	const error = timeoutError(options);
-	if (error !== undefined) {
-		return { error, kind: "error" };
-	}
-	if (options?.timeout === 0) {
-		return { kind: "default" };
-	}
-	const signal =
-		options?.signal === undefined
-			? controller.signal
-			: AbortSignal.any([controller.signal, options.signal]);
-	return signal.aborted ? { kind: "default" } : { kind: "ready", signal };
-};
 
 const settleRpcPluginUIDialog = <Value extends string | boolean | undefined>(
 	transport: RpcPluginUIRequestTransport,
@@ -348,23 +312,12 @@ export const createRpcPluginUIHost = (
 				defaultValue: Value,
 				options?: PluginUIDialogOptions
 			): Promise<Value> => {
-				const preparation = prepareRpcPluginUIDialog(
-					closed,
-					handleClosed,
-					controller,
-					options
-				);
-				if (preparation.kind === "default") {
+				const admission = admitPluginUIRequest(closed || handleClosed, options);
+				if (admission.kind === "default") {
 					return Promise.resolve(defaultValue);
 				}
-				if (preparation.kind === "error") {
-					return Promise.reject(preparation.error);
-				}
-				let endPrompt = (): void => undefined;
-				try {
-					endPrompt = beginPrompt(kind, title);
-				} catch (error) {
-					return Promise.reject(error);
+				if (admission.kind === "reject") {
+					return Promise.reject(admission.error);
 				}
 				const rpcRequest = {
 					...fields,
@@ -376,17 +329,26 @@ export const createRpcPluginUIHost = (
 					title,
 				} as RpcPluginUIRequest;
 				if (!isRpcPluginUIRequest(rpcRequest)) {
-					endPrompt();
 					void logger.warn("Invalid RPC Plugin UI request was ignored", {
 						operation: "rpc.plugin-ui.request",
 						pluginId: owner.pluginId,
 					});
 					return Promise.resolve(defaultValue);
 				}
+				let endPrompt = (): void => undefined;
+				try {
+					endPrompt = beginPrompt(kind, title);
+				} catch (error) {
+					return Promise.reject(error);
+				}
+				const signal =
+					options?.signal === undefined
+						? controller.signal
+						: AbortSignal.any([controller.signal, options.signal]);
 				return settleRpcPluginUIDialog(
 					transport,
 					rpcRequest,
-					preparation.signal,
+					signal,
 					kind,
 					endPrompt,
 					defaultValue

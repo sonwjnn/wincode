@@ -1068,12 +1068,23 @@ export const clearSessionForkAction = async (
 	}
 };
 
+const removeSessionWriteIntent = async (
+	logRoot: string,
+	sessionId: SessionId,
+	fileIo: SessionLogFileIo
+): Promise<void> => {
+	await removeSessionFileDurably(
+		await sessionWriteIntentPath(logRoot, sessionId),
+		await sessionControlRoot(logRoot),
+		async (directory) => await syncDirectory(directory, fileIo)
+	);
+};
+
 const clearSessionWriteIntent = async (
 	logRoot: string,
 	intent: SessionWriteIntent,
 	fileIo: SessionLogFileIo
 ): Promise<void> => {
-	const markerPath = await sessionWriteIntentPath(logRoot, intent.sessionId);
 	const existing = await readSessionWriteIntent(
 		logRoot,
 		intent.sessionId,
@@ -1083,11 +1094,27 @@ const clearSessionWriteIntent = async (
 		return;
 	}
 	assertSameSessionWriteIntent(existing, intent, intent.sessionId);
-	await removeSessionFileDurably(
-		markerPath,
-		await sessionControlRoot(logRoot),
-		async (directory) => await syncDirectory(directory, fileIo)
+	await removeSessionWriteIntent(logRoot, intent.sessionId, fileIo);
+};
+
+// A read can reconcile without writer authority, so the writer may clear this
+// marker and publish the next one meanwhile. Another operation's marker means
+// this one is already cleared, and only its own writer may judge the new one.
+const clearReconciledWriteIntent = async (
+	logRoot: string,
+	intent: SessionWriteIntent,
+	fileIo: SessionLogFileIo
+): Promise<void> => {
+	const existing = await readSessionWriteIntent(
+		logRoot,
+		intent.sessionId,
+		fileIo
 	);
+	if (existing?.operationId !== intent.operationId) {
+		return;
+	}
+	assertSameSessionWriteIntent(existing, intent, intent.sessionId);
+	await removeSessionWriteIntent(logRoot, intent.sessionId, fileIo);
 };
 
 const syncAndVerifyLogSuffix = async (
@@ -2175,7 +2202,7 @@ export const reconcileVisibleWriteIntent = async (
 	try {
 		await syncAndVerifyLogPrefix(logPath, bytes, sessionId, fileIo);
 		await ensureDurableReceipt(logRoot, sessionId, entry, fileIo);
-		await clearSessionWriteIntent(logRoot, intent, fileIo);
+		await clearReconciledWriteIntent(logRoot, intent, fileIo);
 	} catch (error) {
 		throw new SessionWriteOutcomeError(toReceipt(entry, "blocked"), error);
 	}

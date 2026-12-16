@@ -1,4 +1,4 @@
-import type { PluginUIPromptKind } from "../public";
+import type { PluginUIDialogOptions, PluginUIPromptKind } from "../public";
 
 export type PluginUIRequestOutcome<Value> =
 	| Readonly<{ kind: "resolve"; value: Value }>
@@ -22,6 +22,33 @@ export type PluginUIRequestScope = Readonly<{
 	open: <Value>(options: RequestOptions<Value>) => PluginUIRequest<Value>;
 	close: () => void;
 }>;
+
+export type PluginUIRequestAdmission =
+	| Readonly<{ kind: "open" | "default" }>
+	| Readonly<{ kind: "reject"; error: RangeError }>;
+
+/**
+ * Decides whether a dialog request may be presented, settles to its default, or
+ * is invalid. Every Execution Mode asks this before it announces a prompt.
+ */
+export const admitPluginUIRequest = (
+	closed: boolean,
+	options: PluginUIDialogOptions | undefined
+): PluginUIRequestAdmission => {
+	if (closed || options?.signal?.aborted) {
+		return { kind: "default" };
+	}
+	const timeout = options?.timeout;
+	if (timeout !== undefined && (!Number.isFinite(timeout) || timeout < 0)) {
+		return {
+			error: new RangeError(
+				"Plugin UI timeout must be a finite non-negative number."
+			),
+			kind: "reject",
+		};
+	}
+	return { kind: timeout === 0 ? "default" : "open" };
+};
 
 const releasePluginUIRequest = (
 	cleanup: () => void,

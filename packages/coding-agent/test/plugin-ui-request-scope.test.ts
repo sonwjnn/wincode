@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { createPluginUIRequestScope } from "../modules/plugins/ui/plugin-ui-request-scope";
+import {
+	admitPluginUIRequest,
+	createPluginUIRequestScope,
+} from "../modules/plugins/ui/plugin-ui-request-scope";
 
 test("an abort listener reentering cleanup cannot replace the first Plugin UI result", async () => {
 	const scope = createPluginUIRequestScope(() => () => undefined);
@@ -97,4 +100,32 @@ test("closed owners cannot start another prompt from cancellation cleanup", asyn
 	expect(await request.promise).toBe("cancelled");
 	expect(await nested).toBe("closed");
 	expect(starts).toBe(1);
+});
+
+test("a dialog nobody can answer settles to its default instead of opening", () => {
+	const aborted = { signal: AbortSignal.abort() };
+	expect(admitPluginUIRequest(true, undefined).kind).toBe("default");
+	expect(admitPluginUIRequest(false, aborted).kind).toBe("default");
+	expect(admitPluginUIRequest(false, { timeout: 0 }).kind).toBe("default");
+	// A Plugin shutting down must not fail on options nobody will use.
+	expect(admitPluginUIRequest(true, { timeout: -1 }).kind).toBe("default");
+	expect(admitPluginUIRequest(false, { ...aborted, timeout: -1 }).kind).toBe(
+		"default"
+	);
+});
+
+test("an invalid dialog timeout is reported to the Plugin as a RangeError", () => {
+	for (const timeout of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+		expect(admitPluginUIRequest(false, { timeout })).toEqual({
+			error: new RangeError(
+				"Plugin UI timeout must be a finite non-negative number."
+			),
+			kind: "reject",
+		});
+	}
+});
+
+test("a dialog with no timeout or a positive one opens", () => {
+	expect(admitPluginUIRequest(false, undefined).kind).toBe("open");
+	expect(admitPluginUIRequest(false, { timeout: 1 }).kind).toBe("open");
 });

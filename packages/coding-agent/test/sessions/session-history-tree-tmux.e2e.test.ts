@@ -18,6 +18,7 @@ const sessionIdentityPattern = /Session ID: ([^ .]+)/u;
 const sourceSessionIdentityPattern = /Forked from Session ([^ ]+)/u;
 
 type TerminalSmokeSession = Readonly<{
+	filterHistoryToPluginEntry: (entryType: string) => Promise<void>;
 	openHistory: () => Promise<string>;
 	previewEntry: (
 		expectedSequence: number,
@@ -205,6 +206,28 @@ const withTerminalSmoke = async (
 		}
 		throw new Error(`Timed out waiting for ${description}.`);
 	};
+	// The unfiltered tree already shows the entry, so only the Records leaving it
+	// prove that the search applied. Typing can arrive before the search input
+	// owns focus, and Enter would then select the current leaf again.
+	const filterHistoryToPluginEntry = async (
+		entryType: string
+	): Promise<void> => {
+		const title = `Plugin Entry · interactive_smoke / ${entryType}`;
+		for (let attempt = 0; attempt < 3; attempt += 1) {
+			await sendKeys(entryType);
+			try {
+				await waitForFrame(
+					(frame) => frame.includes(title) && !frame.includes("Record ·"),
+					`the history filtered to ${entryType}`,
+					5000
+				);
+				return;
+			} catch {
+				await sendKeys("C-u");
+			}
+		}
+		throw new Error(`The history search did not filter to ${entryType}.`);
+	};
 	const openHistory = async (): Promise<string> => {
 		await sendCommand("/history");
 		await waitForFrame(
@@ -257,6 +280,7 @@ const withTerminalSmoke = async (
 		);
 		await selectSmokeAgent();
 		await run({
+			filterHistoryToPluginEntry,
 			openHistory,
 			previewEntry,
 			sendCommand,
@@ -773,6 +797,7 @@ test(
 	async () => {
 		await withTerminalSmoke(
 			async ({
+				filterHistoryToPluginEntry,
 				openHistory,
 				sendKeys,
 				sendPrompt,
@@ -786,12 +811,7 @@ test(
 				expect(firstTree).toContain(
 					"Plugin Entry · interactive_smoke / smoke-item-A"
 				);
-				await sendKeys("smoke-item-A");
-				await waitForFrame(
-					(frame) =>
-						frame.includes("Plugin Entry · interactive_smoke / smoke-item-A"),
-					"the filtered branch A custom entry"
-				);
+				await filterHistoryToPluginEntry("smoke-item-A");
 				await sendKeys("Enter");
 				await waitForFrame(
 					(frame) =>
@@ -825,12 +845,7 @@ test(
 				await sendPrompt("terminal smoke history add B");
 				await waitForResponse("history-event-added:B");
 				await openHistory();
-				await sendKeys("smoke-item-A");
-				await waitForFrame(
-					(frame) =>
-						frame.includes("Plugin Entry · interactive_smoke / smoke-item-A"),
-					"the filtered branch A custom entry"
-				);
+				await filterHistoryToPluginEntry("smoke-item-A");
 				await sendKeys("Enter");
 				await waitForFrame(
 					(frame) =>
@@ -842,12 +857,7 @@ test(
 				await waitForResponse("history-state:A");
 
 				await openHistory();
-				await sendKeys("smoke-item-B");
-				await waitForFrame(
-					(frame) =>
-						frame.includes("Plugin Entry · interactive_smoke / smoke-item-B"),
-					"the filtered branch B custom entry"
-				);
+				await filterHistoryToPluginEntry("smoke-item-B");
 				await sendKeys("Enter");
 				await waitForFrame(
 					(frame) =>

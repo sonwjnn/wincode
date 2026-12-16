@@ -1190,8 +1190,12 @@ test("offers read-only history during process contention and retries with fresh 
 		expect(contentionFrame).not.toContain("retained-turn-1");
 
 		await activateSessionWriterAction(setup, "session-contention-view-history");
-		await waitForSessionFrame(setup, (frame) =>
-			frame.includes("Stored Session History · Read-only")
+		// The transcript scrolls to its newest Turn a frame after it first paints.
+		await waitForSessionFrame(
+			setup,
+			(frame) =>
+				frame.includes("Stored Session History · Read-only") &&
+				frame.includes("retained-turn-1")
 		);
 
 		const initialFrame = requireTestFrame(setup);

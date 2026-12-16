@@ -754,6 +754,40 @@ test("RPC UI timeout chunks progress exactly beyond Number precision", () => {
 	});
 });
 
+test("RPC announces a prompt only for a dialog it sends to the client", async () => {
+	const prompts: string[] = [];
+	const requests: RpcPluginUIRequest[] = [];
+	const channel = createRpcPluginUIChannel({
+		sendCancellation: () => undefined,
+		sendNotification: () => undefined,
+		sendRequest: (_id, params) => requests.push(params),
+	});
+	const host = createRpcPluginUIHost(channel.transport);
+	const { ui } = host.create(
+		{ pluginId: "rpc_ui_test" },
+		(_kind, title) => {
+			prompts.push(title);
+			return () => undefined;
+		},
+		"event"
+	);
+
+	// Plugins can be plain JavaScript, so a choice may not be a string.
+	const choices: readonly string[] = JSON.parse('["valid", 5]');
+	expect(await ui.select("Invalid", choices)).toBeUndefined();
+	expect(await ui.confirm("Expired", undefined, { timeout: 0 })).toBe(false);
+	await expect(
+		ui.input("Negative", undefined, { timeout: -1 })
+	).rejects.toBeInstanceOf(RangeError);
+	expect(requests).toEqual([]);
+	expect(prompts).toEqual([]);
+
+	const answered = ui.input("Valid");
+	expect(prompts).toEqual(["Valid"]);
+	host.close();
+	expect(await answered).toBeUndefined();
+});
+
 test("RPC UI cancellation, timeouts and disconnects settle to method defaults", async () => {
 	const requests: Array<{ id: string; params: RpcPluginUIRequest }> = [];
 	const cancellations: string[] = [];
